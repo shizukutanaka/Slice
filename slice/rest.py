@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -24,6 +25,74 @@ from urllib.parse import urlparse, parse_qs
 from . import __version__, bitmap, knowledge, pipeline, plans, render, selfcheck
 
 _VIEWER = os.path.join(os.path.dirname(__file__), "viewer.html")
+
+
+def _valid_port_text(port: str) -> bool:
+    if not port.isdigit():
+        return False
+    try:
+        return int(port) <= 65535
+    except ValueError:
+        return False
+
+
+def _host_name(value: str) -> Optional[str]:
+    """Split a Host authority, rejecting anything but host[:port]."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    if not value or any(ch.isspace() for ch in value):
+        return None
+    if value.startswith("["):
+        end = value.find("]")
+        if end < 0:
+            return None
+        name, rest = value[1:end], value[end + 1:]
+        if rest and (not rest.startswith(":")
+                     or not _valid_port_text(rest[1:])):
+            return None
+        return name or None
+    if value.count(":") > 1:
+        return None
+    name, sep, port = value.partition(":")
+    if sep and not _valid_port_text(port):
+        return None
+    return name or None
+
+
+def _is_loopback_hostname(name: Optional[str]) -> bool:
+    if name in ("localhost", "localhost."):
+        return True
+    if not name:
+        return False
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_host(value: str) -> bool:
+    return _is_loopback_hostname(_host_name(value))
+
+
+def _is_loopback_origin(value: str) -> bool:
+    """True only for a serialized http(s) origin on a loopback host."""
+    if not isinstance(value, str) or value != value.strip():
+        return False
+    try:
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        # serialised origins have no path/query/fragment; accepting them
+        # would make ambiguous strings count as browser origins
+        if parsed.path or parsed.params or parsed.query or parsed.fragment:
+            return False
+        parsed.port  # raises ValueError for a malformed/out-of-range port
+    except ValueError:
+        return False
+    return _is_loopback_hostname(parsed.hostname)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -98,10 +167,30 @@ class Handler(BaseHTTPRequestHandler):
         self._error(401, "unauthorized")
         return False
 
+    def _loopback_boundary(self) -> bool:
+        """Reject browser requests that only *reach* loopback by trickery.
+
+        Binding to 127.0.0.1 keeps the network namespace local, but it does
+        not stop DNS rebinding (Host is the attacker's domain) or a cross-site
+        browser POST (Origin is the attacker's site). Programmatic clients do
+        not send Origin, so absence stays acceptable; a present browser origin
+        must itself be loopback.
+        """
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or not _is_loopback_host(hosts[0]):
+            self._error(400, "Host must be a loopback address")
+            return False
+        origins = self.headers.get_all("Origin", [])
+        if origins and (len(origins) != 1
+                        or not _is_loopback_origin(origins[0])):
+            self._error(403, "browser origin must be loopback")
+            return False
+        return True
+
     # -- routes -----------------------------------------------------------
 
     def do_GET(self):
-        if not self._require_auth():
+        if not self._loopback_boundary() or not self._require_auth():
             return
         path = urlparse(self.path).path
         if path == "/":
@@ -133,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, "not found")
 
     def do_POST(self):
-        if not self._require_auth():
+        if not self._loopback_boundary() or not self._require_auth():
             return
         url = urlparse(self.path)
         if url.path not in ("/analyze", "/audit"):

@@ -283,7 +283,9 @@ Import → Pose(シルエット推定) → Skeleton
 
 **3D・外部形式**
 
-`lift`（擬似3D） `rig`（骨ツリー） `retarget`（ポーズ転写）
+`lift`（擬似3D） `depth`（単眼3D幾何深度推定・`DepthEstimator`ポート）
+`smpl`（SMPL-24 θ/βフィッティング） `mesh`（4ボーンLBSスキニングメッシュ・glTF 2.0/OBJ出力）
+`rig`（骨ツリー） `retarget`（ポーズ転写）
 `ik`（2-bone IK） `scale`（実寸換算） `bvh` / `gltf` / `coco`
 （標準形式エクスポート） `sample`（部位色） `segment`（部位ラベル）
 

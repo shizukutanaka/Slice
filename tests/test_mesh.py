@@ -1,0 +1,155 @@
+"""Tests for slice.mesh — parametric skinned mesh, LBS, glTF 2.0 & OBJ export."""
+
+import base64
+import json
+import math
+import struct
+import tempfile
+import unittest
+
+from slice import evaluate, mesh, pose, smpl
+from slice.skeleton import PREDICTED
+
+
+class TestSkinnedMesh(unittest.TestCase):
+    def test_build_mesh_geometry_normals_and_lbs_weights(self):
+        m = mesh.build_mesh()
+        verts = m["vertices"]
+        normals = m["normals"]
+        faces = m["faces"]
+        j0 = m["joints_0"]
+        w0 = m["weights_0"]
+
+        self.assertGreater(len(verts), 500)
+        self.assertEqual(len(normals), len(verts))
+        self.assertEqual(len(j0), len(verts))
+        self.assertEqual(len(w0), len(verts))
+        self.assertGreater(len(faces), 800)
+        self.assertEqual(m["state"], PREDICTED)
+
+        # Every face index is in range and non-degenerate
+        n_v = len(verts)
+        for i0, i1, i2 in faces:
+            self.assertTrue(0 <= i0 < n_v and 0 <= i1 < n_v and 0 <= i2 < n_v)
+            self.assertEqual(len({i0, i1, i2}), 3)
+
+        # Every normal is unit length
+        for nx, ny, nz in normals:
+            self.assertAlmostEqual(math.sqrt(nx * nx + ny * ny + nz * nz), 1.0, places=4)
+
+        # Every vertex has valid joint indices and weights summing to 1.0
+        for js, ws in zip(j0, w0):
+            for ji in js:
+                self.assertTrue(0 <= ji < smpl.NUM_JOINTS)
+            for wi in ws:
+                self.assertGreaterEqual(wi, 0.0)
+            self.assertAlmostEqual(sum(ws), 1.0, places=4)
+
+    def test_lbs_identity_preserves_rest_vertices(self):
+        m = mesh.build_mesh()
+        fk = smpl.forward_kinematics([0.0] * 10, [0.0] * 72, (0.0, 0.0, 0.0))
+        posed = mesh.skin_mesh(m, fk)
+        for a, b in zip(m["vertices"], posed["vertices"]):
+            for c0, c1 in zip(a, b):
+                self.assertAlmostEqual(c0, c1, places=5)
+
+    def test_lbs_deforms_limb_when_joint_rotates(self):
+        m = mesh.build_mesh()
+        thetas = [0.0] * 72
+        thetas[17 * 3 + 2] = math.radians(60.0)  # raise right arm
+        fk = smpl.forward_kinematics([0.0] * 10, thetas, (0.0, 0.0, 0.0))
+        posed = mesh.skin_mesh(m, fk)
+
+        # Vertices belonging to right arm should move upward (+Y)
+        moved_up = 0
+        for v_rest, v_pose, js, ws in zip(
+            m["vertices"], posed["vertices"], m["joints_0"], m["weights_0"]
+        ):
+            if 19 in js or 21 in js:
+                if v_pose[1] > v_rest[1] + 0.05:
+                    moved_up += 1
+        self.assertGreater(moved_up, 20)
+
+    def test_skinned_gltf_structure_and_binary_buffers(self):
+        bmp, _ = evaluate.draw_case()
+        skel = pose.HeuristicPoseEstimator().estimate(bmp)
+        fit_res, doc = mesh.from_skeleton(skel)
+
+        self.assertEqual(doc["asset"]["version"], "2.0")
+        self.assertEqual(doc["asset"]["extras"]["state"], PREDICTED)
+        self.assertEqual(len(doc["nodes"]), 25)  # 24 SMPL joints + 1 mesh node
+        self.assertEqual(len(doc["skins"]), 1)
+        self.assertEqual(doc["skins"][0]["joints"], list(range(24)))
+        self.assertEqual(doc["skins"][0]["skeleton"], 0)
+        self.assertEqual(doc["scenes"][0]["nodes"], [0, 24])
+
+        prim = doc["meshes"][0]["primitives"][0]
+        for attr in ("POSITION", "NORMAL", "JOINTS_0", "WEIGHTS_0"):
+            self.assertIn(attr, prim["attributes"])
+        self.assertIn("indices", prim)
+
+        # Decode base64 buffer and verify size, alignment, and IBMs
+        uri = doc["buffers"][0]["uri"]
+        prefix = "data:application/octet-stream;base64,"
+        self.assertTrue(uri.startswith(prefix))
+        raw = base64.b64decode(uri[len(prefix):])
+        self.assertEqual(len(raw), doc["buffers"][0]["byteLength"])
+        self.assertEqual(len(raw) % 4, 0)
+
+        for bv in doc["bufferViews"]:
+            self.assertEqual(bv["byteOffset"] % 4, 0)
+            self.assertLessEqual(bv["byteOffset"] + bv["byteLength"], len(raw))
+
+        # Check inverseBindMatrices accessor decodes 24 valid 4x4 matrices
+        ibm_acc = doc["accessors"][doc["skins"][0]["inverseBindMatrices"]]
+        self.assertEqual(ibm_acc["type"], "MAT4")
+        self.assertEqual(ibm_acc["count"], 24)
+        ibm_bv = doc["bufferViews"][ibm_acc["bufferView"]]
+        ibm_bytes = raw[ibm_bv["byteOffset"] : ibm_bv["byteOffset"] + ibm_bv["byteLength"]]
+        self.assertEqual(len(ibm_bytes), 24 * 64)
+        # First IBM (pelvis at origin) should have 1s on diagonal
+        m0 = struct.unpack("<16f", ibm_bytes[:64])
+        self.assertAlmostEqual(m0[0], 1.0, places=5)
+        self.assertAlmostEqual(m0[5], 1.0, places=5)
+        self.assertAlmostEqual(m0[10], 1.0, places=5)
+        self.assertAlmostEqual(m0[15], 1.0, places=5)
+
+        # Every joint node has unit quaternion rotation and honesty extras
+        for i in range(24):
+            q = doc["nodes"][i]["rotation"]
+            self.assertAlmostEqual(sum(c * c for c in q), 1.0, places=4)
+            self.assertEqual(doc["nodes"][i]["extras"]["state"], PREDICTED)
+
+    def test_obj_export_valid_format(self):
+        bmp, _ = evaluate.draw_case()
+        skel = pose.HeuristicPoseEstimator().estimate(bmp)
+        fit_res = smpl.fit(skel)
+        obj_text = mesh.export_obj(fit_res)
+        lines = obj_text.splitlines()
+        v_lines = [l for l in lines if l.startswith("v ")]
+        vn_lines = [l for l in lines if l.startswith("vn ")]
+        f_lines = [l for l in lines if l.startswith("f ")]
+        g_lines = [l for l in lines if l.startswith("g ")]
+        self.assertGreater(len(v_lines), 500)
+        self.assertEqual(len(vn_lines), len(v_lines))
+        self.assertGreater(len(f_lines), 800)
+        self.assertIn("g head", g_lines)
+        self.assertIn("g chest", g_lines)
+
+    def test_load_external_mesh_template(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({
+                "name": "tiny_tri",
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                "faces": [[0, 1, 2]],
+                "joints_0": [[0, 0, 0, 0]] * 3,
+                "weights_0": [[2.0, 0.0, 0.0, 0.0]] * 3,
+            }, f)
+            path = f.name
+        m = mesh.load_mesh_template(path)
+        self.assertEqual(len(m["vertices"]), 3)
+        self.assertAlmostEqual(sum(m["weights_0"][0]), 1.0, places=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -106,6 +106,7 @@ from . import (ascii, bvh, coco, gltf, heatmap, paf, svg)
 from . import (evid)
 from . import (imgqual)
 from . import (human)
+from . import (depth, mesh, smpl)
 
 
 def _cmd_analyze(a) -> int:
@@ -798,6 +799,104 @@ def _cmd_lift(a) -> int:
             json.dump(res, f, ensure_ascii=False, indent=2)
         print(f"wrote {a.output}", file=sys.stderr)
     print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_depth(a) -> int:
+    """Monocular 3D depth estimation via geometric foreshortening."""
+    est = (pipeline.ROBUST_ESTIMATOR if a.robust
+           else pipeline.ESTIMATOR)
+    try:
+        with open(a.image, "rb") as f:
+            bmp = bitmap.decode(f.read())
+    except (bitmap.UnsupportedFormat, OSError) as e:
+        print(f"cannot load {a.image}: {e}", file=sys.stderr)
+        return 2
+    skel = est.estimate(bmp, a.model or "adult")
+    if not skel.joints:
+        print("no person detected", file=sys.stderr)
+        return 1
+    res = depth.estimate(skel, bitmap=bmp, model=a.model)
+    if a.output:
+        with open(a.output, "w", encoding="utf-8") as f:
+            json.dump(res, f, ensure_ascii=False, indent=2)
+        print(f"wrote {a.output}", file=sys.stderr)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_smpl(a) -> int:
+    """Fit SMPL-24 θ/β parameters from a 2D image."""
+    est = (pipeline.ROBUST_ESTIMATOR if a.robust
+           else pipeline.ESTIMATOR)
+    try:
+        with open(a.image, "rb") as f:
+            bmp = bitmap.decode(f.read())
+    except (bitmap.UnsupportedFormat, OSError) as e:
+        print(f"cannot load {a.image}: {e}", file=sys.stderr)
+        return 2
+    tpl = None
+    if a.template:
+        try:
+            tpl = smpl.load_template(a.template)
+        except (OSError, ValueError, KeyError) as e:
+            print(f"cannot load template {a.template}: {e}", file=sys.stderr)
+            return 2
+    skel = est.estimate(bmp, a.model or "adult")
+    if not skel.joints:
+        print("no person detected", file=sys.stderr)
+        return 1
+    res = smpl.fit(skel, model=a.model, template=tpl,
+                   iterations=a.iterations)
+    if a.output:
+        with open(a.output, "w", encoding="utf-8") as f:
+            json.dump(res, f, ensure_ascii=False, indent=2)
+        print(f"wrote {a.output}", file=sys.stderr)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_mesh(a) -> int:
+    """Export a skinned SMPL-24 mesh as glTF 2.0 or posed Wavefront OBJ."""
+    est = (pipeline.ROBUST_ESTIMATOR if a.robust
+           else pipeline.ESTIMATOR)
+    try:
+        with open(a.image, "rb") as f:
+            bmp = bitmap.decode(f.read())
+    except (bitmap.UnsupportedFormat, OSError) as e:
+        print(f"cannot load {a.image}: {e}", file=sys.stderr)
+        return 2
+    tpl = None
+    if a.template:
+        try:
+            tpl = smpl.load_template(a.template)
+        except (OSError, ValueError, KeyError) as e:
+            print(f"cannot load template {a.template}: {e}", file=sys.stderr)
+            return 2
+    mesh_tpl = None
+    if a.mesh_template:
+        try:
+            mesh_tpl = mesh.load_mesh_template(a.mesh_template)
+        except (OSError, ValueError, KeyError) as e:
+            print(f"cannot load mesh template {a.mesh_template}: {e}",
+                  file=sys.stderr)
+            return 2
+    skel = est.estimate(bmp, a.model or "adult")
+    if not skel.joints:
+        print("no person detected", file=sys.stderr)
+        return 1
+    fit_res = smpl.fit(skel, model=a.model, template=tpl)
+    if a.format == "obj":
+        text = mesh.export_obj(fit_res, mesh=mesh_tpl, template=tpl,
+                               posed=not a.rest)
+    else:
+        text = mesh.export_skinned_gltf(fit_res, mesh=mesh_tpl, template=tpl)
+    if a.output:
+        with open(a.output, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"wrote {a.output}", file=sys.stderr)
+    else:
+        print(text, end="")
     return 0
 
 
@@ -1639,6 +1738,51 @@ def main(argv=None) -> int:
     li.add_argument("-o", "--output",
                     help="write the lifted joints JSON")
     li.set_defaults(fn=_cmd_lift)
+
+    dp = sub.add_parser(
+        "depth", help="monocular 3D depth estimation (geometric foreshortening)")
+    dp.add_argument("image")
+    dp.add_argument("--model", choices=sorted(BODY_MODELS),
+                    default=None)
+    dp.add_argument("--robust", action="store_true",
+                    help="robust estimation profile")
+    dp.add_argument("-o", "--output",
+                    help="write the 3D depth estimate JSON")
+    dp.set_defaults(fn=_cmd_depth)
+
+    sp = sub.add_parser(
+        "smpl", help="fit SMPL-24 shape (betas) and pose (thetas) parameters")
+    sp.add_argument("image")
+    sp.add_argument("--model", choices=sorted(BODY_MODELS),
+                    default=None)
+    sp.add_argument("--robust", action="store_true",
+                    help="robust estimation profile")
+    sp.add_argument("--template", default=None,
+                    help="external SMPL template JSON path")
+    sp.add_argument("--iterations", type=int, default=12,
+                    help="pose refinement iterations (default 12)")
+    sp.add_argument("-o", "--output",
+                    help="write the SMPL fit JSON")
+    sp.set_defaults(fn=_cmd_smpl)
+
+    ms = sub.add_parser(
+        "mesh", help="export parametric SMPL-24 skinned mesh (glTF 2.0 / OBJ)")
+    ms.add_argument("image")
+    ms.add_argument("--model", choices=sorted(BODY_MODELS),
+                    default=None)
+    ms.add_argument("--robust", action="store_true",
+                    help="robust estimation profile")
+    ms.add_argument("--format", choices=("gltf", "obj"), default="gltf",
+                    help="output format (default gltf)")
+    ms.add_argument("--template", default=None,
+                    help="external SMPL joint template JSON path")
+    ms.add_argument("--mesh-template", default=None,
+                    help="external SMPL skinned mesh JSON path")
+    ms.add_argument("--rest", action="store_true",
+                    help="for OBJ: export unposed rest T-pose mesh")
+    ms.add_argument("-o", "--output",
+                    help="write mesh file (defaults to stdout)")
+    ms.set_defaults(fn=_cmd_mesh)
 
     pp = sub.add_parser(
         "people", help="rank foreground components as people")

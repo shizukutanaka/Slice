@@ -42,7 +42,7 @@ import sys
 import time
 
 from . import (__version__, bench, bitmap, calib, evaluate, knowledge,
-               limbcov, pipeline, plans, render, rest, selfcheck)
+               limbcov, pipeline, plans, render, rest, selfcheck, texture3d)
 from . import (__version__, bitmap, calib, evaluate, knowledge, limbcov,
                pipeline, render, rest, selfcheck, storechk)
 from . import (__version__, bitmap, calib, compare, diff, evaluate,
@@ -886,11 +886,25 @@ def _cmd_mesh(a) -> int:
         print("no person detected", file=sys.stderr)
         return 1
     fit_res = smpl.fit(skel, model=a.model, template=tpl)
+    tex_png = None
+    if getattr(a, "texture", False):
+        tex_size = int(getattr(a, "texture_size", 256) or 256)
+        tex_res = texture3d.bake_texture_from_image(
+            bmp, skel, fit_res, size=tex_size, template=tpl
+        )
+        tex_png = tex_res["png_bytes"]
+    inc_morph = bool(getattr(a, "morph_targets", False))
     if a.format == "glb":
         if not a.output:
             print("--output is required for binary glb format", file=sys.stderr)
             return 2
-        blob = mesh.export_skinned_glb(fit_res, mesh=mesh_tpl, template=tpl)
+        blob = mesh.export_skinned_glb(
+            fit_res,
+            mesh=mesh_tpl,
+            template=tpl,
+            texture_png=tex_png,
+            include_morph_targets=inc_morph,
+        )
         with open(a.output, "wb") as f:
             f.write(blob)
         print(f"wrote {a.output} ({len(blob)} bytes)", file=sys.stderr)
@@ -899,7 +913,13 @@ def _cmd_mesh(a) -> int:
         text = mesh.export_obj(fit_res, mesh=mesh_tpl, template=tpl,
                                posed=not a.rest)
     else:
-        text = mesh.export_skinned_gltf(fit_res, mesh=mesh_tpl, template=tpl)
+        text = mesh.export_skinned_gltf(
+            fit_res,
+            mesh=mesh_tpl,
+            template=tpl,
+            texture_png=tex_png,
+            include_morph_targets=inc_morph,
+        )
     if a.output:
         with open(a.output, "w", encoding="utf-8") as f:
             f.write(text)
@@ -1965,6 +1985,12 @@ def main(argv=None) -> int:
                     help="external SMPL skinned mesh JSON path")
     ms.add_argument("--rest", action="store_true",
                     help="for OBJ: export unposed rest T-pose mesh")
+    ms.add_argument("--texture", action="store_true",
+                    help="bake input photo onto UV atlas and embed PNG texture in glTF/GLB")
+    ms.add_argument("--texture-size", type=int, default=256,
+                    help="baked UV texture resolution in pixels (default 256)")
+    ms.add_argument("--morph-targets", action="store_true",
+                    help="export 5 SMPL-beta morph targets (Blender Shape Keys / Unity BlendShapes)")
     ms.add_argument("-o", "--output",
                     help="write mesh file (defaults to stdout for gltf/obj)")
     ms.set_defaults(fn=_cmd_mesh)

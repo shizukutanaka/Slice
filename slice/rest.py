@@ -6,7 +6,8 @@
     POST /audit[?model=..&robust=1]  raw image body -> self-audit JSON
     POST /depth[?model=..&robust=1]  raw image body -> monocular 3D depth JSON
     POST /smpl[?model=..&robust=1]   raw image body -> SMPL-24 theta/beta JSON
-    POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1] -> 3D mesh
+    POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1&texture=1&morph_targets=1] -> 3D mesh
+    POST /texture3d[?size=256&format=png|json&model=..&robust=1] -> baked UV photo texture
     POST /anim3d[?format=glb|gltf|bvh|json&fps=24&smooth=3] -> 3D animation
     POST /unity[?fps=24&model=..&robust=1] -> Unity Humanoid package (.zip)
     POST /scene3d[?format=glb|gltf|obj|json&top_k=5&split_touching=1] -> multi-person 3D scene
@@ -33,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from . import (__version__, anim3d, bitmap, depth, knowledge, mesh, pipeline,
-               plans, render, scene3d, selfcheck, smpl, unity)
+               plans, render, scene3d, selfcheck, smpl, texture3d, unity)
 
 _VIEWER = os.path.join(os.path.dirname(__file__), "viewer.html")
 
@@ -246,7 +247,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         if url.path not in ("/analyze", "/audit", "/depth", "/smpl", "/mesh",
-                            "/anim3d", "/unity", "/scene3d"):
+                            "/texture3d", "/anim3d", "/unity", "/scene3d"):
             return self._error(404, "not found")
         meter_key = (self._api_key()
                      if self.metering is not None else None)
@@ -273,6 +274,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._smpl(raw, qs, model, meter_key)
         if url.path == "/mesh":
             return self._mesh(raw, qs, model, meter_key)
+        if url.path == "/texture3d":
+            return self._texture3d(raw, qs, model, meter_key)
         if url.path == "/anim3d":
             return self._anim3d(raw, qs, model, meter_key)
         if url.path == "/unity":
@@ -311,21 +314,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(422, f"audit failed: {e}")
         self._json(res, meter_key=meter_key)
 
-    def _estimate_skeleton(self, raw, qs, model):
+    def _estimate_bmp_and_skeleton(self, raw, qs, model):
         try:
             bmp = bitmap.decode(raw)
         except bitmap.UnsupportedFormat as e:
             self._error(415, str(e))
-            return None
+            return None, None
         except Exception as e:  # noqa: BLE001
             self._error(422, f"decode failed: {e}")
-            return None
+            return None, None
         est = (pipeline.ROBUST_ESTIMATOR if qs.get("robust")
                else pipeline.ESTIMATOR)
         skel = est.estimate(bmp, model or "adult")
         if not skel.joints:
             self._error(422, "no person detected")
-            return None
+            return None, None
+        return bmp, skel
+
+    def _estimate_skeleton(self, raw, qs, model):
+        _, skel = self._estimate_bmp_and_skeleton(raw, qs, model)
         return skel
 
     def _depth(self, raw, qs, model, meter_key=None):
@@ -344,11 +351,25 @@ class Handler(BaseHTTPRequestHandler):
         fmt = ((qs.get("format") or ["gltf"])[0] or "gltf").lower()
         if fmt not in ("gltf", "glb", "obj", "json"):
             return self._error(400, f"unsupported mesh format: {fmt}")
-        skel = self._estimate_skeleton(raw, qs, model)
+        bmp, skel = self._estimate_bmp_and_skeleton(raw, qs, model)
         if skel is None:
             return
         d_res = depth.estimate(skel, model=model)
         fit_res = smpl.fit(skel, depth_result=d_res, model=model)
+        want_tex = bool(qs.get("texture"))
+        want_morph = bool(qs.get("morph_targets"))
+        try:
+            tex_size = int((qs.get("texture_size") or [256])[0])
+        except ValueError:
+            return self._error(400, "invalid texture_size")
+        tex_res = None
+        if want_tex:
+            try:
+                tex_res = texture3d.bake_texture_from_image(
+                    bmp, skel, fit_res, depth_result=d_res, size=tex_size
+                )
+            except ValueError as e:
+                return self._error(400, str(e))
         if fmt == "json":
             rest_mesh = mesh.build_mesh(fit_res["betas"])
             fk = smpl.forward_kinematics(
@@ -369,9 +390,41 @@ class Handler(BaseHTTPRequestHandler):
                 "smpl_joints": list(smpl.SMPL_JOINTS),
                 "smpl_parents": list(smpl.SMPL_PARENTS),
             }
+            if want_morph:
+                m_targets = []
+                base_v = posed["vertices"]
+                for t_name, b_idx, b_delta in mesh.MORPH_TARGET_SPECS:
+                    alt_betas = list(fit_res["betas"])
+                    alt_betas[b_idx] = float(alt_betas[b_idx]) + float(b_delta)
+                    alt_rest = mesh.build_mesh(alt_betas)
+                    alt_fk = smpl.forward_kinematics(
+                        alt_betas, fit_res["thetas"], fit_res["transl"]
+                    )
+                    alt_posed = mesh.skin_mesh(alt_rest, alt_fk)
+                    deltas = [
+                        [round(a[0] - b[0], 4), round(a[1] - b[1], 4), round(a[2] - b[2], 4)]
+                        for a, b in zip(alt_posed["vertices"], base_v)
+                    ]
+                    m_targets.append({"name": t_name, "deltas": deltas})
+                payload["morph_targets"] = m_targets
+            if tex_res is not None:
+                tex_bmp = bitmap.decode(tex_res["png_bytes"])
+                uvs = rest_mesh.get("uvs") or mesh.compute_uvs(rest_mesh["vertices"])
+                tw, th = tex_bmp.width, tex_bmp.height
+                vcols = []
+                for u, v in uvs:
+                    tx = max(0, min(tw - 1, int(round(u * (tw - 1)))))
+                    ty = max(0, min(th - 1, int(round(v * (th - 1)))))
+                    r, g, b, _ = tex_bmp.get(tx, ty)
+                    vcols.append([r, g, b])
+                payload["vertex_colors"] = vcols
+                payload["observed_texel_ratio"] = tex_res["observed_texel_ratio"]
             return self._json(payload, meter_key=meter_key)
+        tex_png = tex_res["png_bytes"] if tex_res is not None else None
         if fmt == "glb":
-            blob = mesh.export_skinned_glb(fit_res)
+            blob = mesh.export_skinned_glb(
+                fit_res, texture_png=tex_png, include_morph_targets=want_morph
+            )
             return self._bytes(
                 blob, "model/gltf-binary",
                 headers={"Content-Disposition": 'attachment; filename="slice_body.glb"'},
@@ -384,10 +437,48 @@ class Handler(BaseHTTPRequestHandler):
                 headers={"Content-Disposition": 'attachment; filename="slice_body.obj"'},
                 meter_key=meter_key,
             )
-        text = mesh.export_skinned_gltf(fit_res)
+        text = mesh.export_skinned_gltf(
+            fit_res, texture_png=tex_png, include_morph_targets=want_morph
+        )
         return self._bytes(
             text.encode("utf-8"), "model/gltf+json; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="slice_body.gltf"'},
+            meter_key=meter_key,
+        )
+
+    def _texture3d(self, raw, qs, model, meter_key=None):
+        fmt = ((qs.get("format") or ["png"])[0] or "png").lower()
+        if fmt not in ("png", "json"):
+            return self._error(400, f"unsupported texture3d format: {fmt}")
+        try:
+            size = int((qs.get("size") or [256])[0])
+        except ValueError:
+            return self._error(400, "invalid size")
+        bmp, skel = self._estimate_bmp_and_skeleton(raw, qs, model)
+        if skel is None:
+            return
+        d_res = depth.estimate(skel, model=model)
+        fit_res = smpl.fit(skel, depth_result=d_res, model=model)
+        try:
+            tex = texture3d.bake_texture_from_image(
+                bmp, skel, fit_res, depth_result=d_res, size=size
+            )
+        except ValueError as e:
+            return self._error(400, str(e))
+        if fmt == "json":
+            return self._json({
+                "schema": tex["schema"],
+                "state": tex["state"],
+                "basis": tex["basis"],
+                "width": tex["width"],
+                "height": tex["height"],
+                "covered_texels": tex["covered_texels"],
+                "observed_texel_ratio": tex["observed_texel_ratio"],
+                "png_base64": base64.b64encode(tex["png_bytes"]).decode("ascii"),
+            }, meter_key=meter_key)
+        return self._bytes(
+            tex["png_bytes"], "image/png",
+            headers={"Content-Disposition": 'attachment; filename="slice_texture.png"'},
             meter_key=meter_key,
         )
 

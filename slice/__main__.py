@@ -106,7 +106,7 @@ from . import (ascii, bvh, coco, gltf, heatmap, paf, svg)
 from . import (evid)
 from . import (imgqual)
 from . import (human)
-from . import (anim3d, depth, mesh, smpl, unity)
+from . import (anim3d, depth, mesh, scene3d, smpl, unity)
 
 
 def _cmd_analyze(a) -> int:
@@ -984,6 +984,54 @@ def _cmd_unity(a) -> int:
         payload, a.output, fps=a.fps, model=a.model,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_scene3d(a) -> int:
+    """Reconstruct a multi-person 3D scene and export combined GLB/glTF/OBJ/JSON."""
+    est = (pipeline.ROBUST_ESTIMATOR if a.robust
+           else pipeline.ESTIMATOR)
+    try:
+        with open(a.image, "rb") as f:
+            bmp = bitmap.decode(f.read())
+    except (bitmap.UnsupportedFormat, OSError) as e:
+        print(f"cannot load {a.image}: {e}", file=sys.stderr)
+        return 2
+    fn = est.estimate_split if a.split_touching else est.estimate_multi
+    skels = fn(bmp, a.model or "adult", top_k=a.top_k)
+    scene = scene3d.reconstruct_scene(
+        skels,
+        model=a.model,
+        min_separation_m=a.min_separation,
+    )
+    if scene["person_count"] == 0:
+        print("no person detected", file=sys.stderr)
+        return 1
+    if a.format == "json":
+        text = json.dumps(scene, ensure_ascii=False, indent=2)
+        if a.output:
+            with open(a.output, "w", encoding="utf-8") as f:
+                f.write(text)
+            print(f"wrote {a.output} ({scene['person_count']} people)", file=sys.stderr)
+        else:
+            print(text)
+        return 0
+    if not a.output:
+        print(f"--output is required for {a.format} format", file=sys.stderr)
+        return 2
+    if a.format == "glb":
+        blob = scene3d.export_scene_glb(scene)
+        with open(a.output, "wb") as f:
+            f.write(blob)
+        print(f"wrote {a.output} ({len(blob)} bytes, {scene['person_count']} people)", file=sys.stderr)
+        return 0
+    if a.format == "obj":
+        text = scene3d.export_scene_obj(scene)
+    else:
+        text = scene3d.export_scene_gltf(scene)
+    with open(a.output, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(f"wrote {a.output} ({scene['person_count']} people)", file=sys.stderr)
     return 0
 
 
@@ -1900,6 +1948,25 @@ def main(argv=None) -> int:
     un.add_argument("-o", "--output", required=True,
                     help="output directory for the Unity package")
     un.set_defaults(fn=_cmd_unity)
+
+    s3 = sub.add_parser(
+        "scene3d",
+        help="reconstruct multi-person 3D scene and export combined GLB/glTF/OBJ/JSON")
+    s3.add_argument("image", help="image containing one or more people")
+    s3.add_argument("--model", choices=sorted(BODY_MODELS), default=None)
+    s3.add_argument("--robust", action="store_true",
+                    help="robust estimation profile")
+    s3.add_argument("--top-k", type=int, default=4,
+                    help="maximum people to reconstruct (default 4)")
+    s3.add_argument("--split-touching", action="store_true",
+                    help="attempt watershed splitting of touching silhouettes")
+    s3.add_argument("--min-separation", type=float, default=0.45,
+                    help="minimum XZ separation between people in meters (default 0.45)")
+    s3.add_argument("--format", choices=("glb", "gltf", "obj", "json"),
+                    default="glb")
+    s3.add_argument("-o", "--output", default=None,
+                    help="output path (required for glb/gltf/obj)")
+    s3.set_defaults(fn=_cmd_scene3d)
 
     pp = sub.add_parser(
         "people", help="rank foreground components as people")

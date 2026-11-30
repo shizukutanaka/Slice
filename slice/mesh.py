@@ -450,12 +450,45 @@ def _pad4(buf: bytearray) -> None:
         buf.extend(b"\x00" * (4 - rem))
 
 
+MORPH_TARGET_SPECS: Tuple[Tuple[str, int, float], ...] = (
+    ("Height", 0, 2.0),
+    ("Weight", 1, 2.0),
+    ("ShoulderWidth", 2, 2.0),
+    ("HipWidth", 3, 2.0),
+    ("LimbLength", 4, 2.0),
+)
+
+
+def compute_uvs(vertices: Sequence[Vec3]) -> List[Tuple[float, float]]:
+    """Compute seam-free front-orthographic UV coordinates in [0.04, 0.96].
+
+    glTF UV origin (0, 0) is top-left of the texture image, so v increases
+    downward from max_y to min_y.
+    """
+    if not vertices:
+        return []
+    xs = [v[0] for v in vertices]
+    ys = [v[1] for v in vertices]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    span_x = max(1e-6, max_x - min_x)
+    span_y = max(1e-6, max_y - min_y)
+    uvs: List[Tuple[float, float]] = []
+    for x, y, _ in vertices:
+        u = 0.04 + 0.92 * ((x - min_x) / span_x)
+        v = 0.04 + 0.92 * ((max_y - y) / span_y)
+        uvs.append((round(u, 6), round(v, 6)))
+    return uvs
+
+
 def to_skinned_gltf(
     smpl_fit: dict,
     *,
     mesh: Optional[dict] = None,
     template: Optional[dict] = None,
     name: str = "SliceSkinnedBody",
+    texture_png: Optional[bytes] = None,
+    include_morph_targets: bool = False,
 ) -> dict:
     """Build a self-contained skinned glTF 2.0 document dict from an SMPL fit."""
     betas = smpl_fit["betas"]
@@ -582,6 +615,63 @@ def to_skinned_gltf(
         "type": "MAT4",
     })
 
+    # 6: TEXCOORD_0 (VEC2, FLOAT32)
+    uvs = rest_mesh.get("uvs") or compute_uvs(verts)
+    uv_bytes = bytearray()
+    for u, v in uvs:
+        uv_bytes.extend(struct.pack("<ff", u, v))
+    bv_uv = add_view(bytes(uv_bytes), target=34962)
+    acc_uv = len(accessors)
+    accessors.append({
+        "bufferView": bv_uv,
+        "componentType": 5126,
+        "count": len(uvs),
+        "type": "VEC2",
+    })
+
+    # Optional: SMPL-beta Morph Targets (glTF targets -> Blender Shape Keys / Unity BlendShapes)
+    morph_targets: List[dict] = []
+    morph_names: List[str] = []
+    if include_morph_targets:
+        for t_name, b_idx, b_delta in MORPH_TARGET_SPECS:
+            if b_idx >= len(betas):
+                continue
+            alt_betas = list(betas)
+            alt_betas[b_idx] = float(alt_betas[b_idx]) + float(b_delta)
+            alt_mesh = build_mesh(alt_betas, template=template)
+            alt_verts = alt_mesh["vertices"]
+            if len(alt_verts) != len(verts):
+                continue
+            d_bytes = bytearray()
+            dmin = [float("inf"), float("inf"), float("inf")]
+            dmax = [float("-inf"), float("-inf"), float("-inf")]
+            for (x0, y0, z0), (x1, y1, z1) in zip(verts, alt_verts):
+                dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
+                d_bytes.extend(struct.pack("<fff", dx, dy, dz))
+                if dx < dmin[0]: dmin[0] = dx
+                if dy < dmin[1]: dmin[1] = dy
+                if dz < dmin[2]: dmin[2] = dz
+                if dx > dmax[0]: dmax[0] = dx
+                if dy > dmax[1]: dmax[1] = dy
+                if dz > dmax[2]: dmax[2] = dz
+            bv_d = add_view(bytes(d_bytes), target=34962)
+            acc_d = len(accessors)
+            accessors.append({
+                "bufferView": bv_d,
+                "componentType": 5126,
+                "count": len(verts),
+                "type": "VEC3",
+                "min": [round(dmin[0], 6), round(dmin[1], 6), round(dmin[2], 6)],
+                "max": [round(dmax[0], 6), round(dmax[1], 6), round(dmax[2], 6)],
+            })
+            morph_targets.append({"POSITION": acc_d})
+            morph_names.append(t_name)
+
+    # Optional: embedded PNG texture bufferView
+    bv_img: Optional[int] = None
+    if texture_png:
+        bv_img = add_view(bytes(texture_png))
+
     _pad4(buf)
     uri = "data:application/octet-stream;base64," + base64.b64encode(bytes(buf)).decode("ascii")
 
@@ -642,7 +732,38 @@ def to_skinned_gltf(
         },
     })
 
-    return {
+    material: dict = {
+        "name": "SliceTexturedBody" if bv_img is not None else "SliceNeutralBody",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [1.0, 1.0, 1.0, 1.0] if bv_img is not None else [0.76, 0.78, 0.82, 1.0],
+            "metallicFactor": 0.0,
+            "roughnessFactor": 0.75,
+        },
+    }
+    if bv_img is not None:
+        material["pbrMetallicRoughness"]["baseColorTexture"] = {"index": 0}
+
+    primitive: dict = {
+        "attributes": {
+            "POSITION": acc_pos,
+            "NORMAL": acc_norm,
+            "TEXCOORD_0": acc_uv,
+            "JOINTS_0": acc_j,
+            "WEIGHTS_0": acc_w,
+        },
+        "indices": acc_idx,
+        "material": 0,
+    }
+    mesh_obj: dict = {
+        "name": f"{name}Mesh",
+        "primitives": [primitive],
+    }
+    if morph_targets:
+        primitive["targets"] = morph_targets
+        mesh_obj["weights"] = [0.0] * len(morph_targets)
+        mesh_obj["extras"] = {"targetNames": morph_names}
+
+    doc: dict = {
         "asset": {
             "version": "2.0",
             "generator": "slice",
@@ -655,33 +776,8 @@ def to_skinned_gltf(
         "scene": 0,
         "scenes": [{"name": name, "nodes": [0, mesh_node_idx]}],
         "nodes": nodes,
-        "materials": [
-            {
-                "name": "SliceNeutralBody",
-                "pbrMetallicRoughness": {
-                    "baseColorFactor": [0.76, 0.78, 0.82, 1.0],
-                    "metallicFactor": 0.0,
-                    "roughnessFactor": 0.75,
-                },
-            }
-        ],
-        "meshes": [
-            {
-                "name": f"{name}Mesh",
-                "primitives": [
-                    {
-                        "attributes": {
-                            "POSITION": acc_pos,
-                            "NORMAL": acc_norm,
-                            "JOINTS_0": acc_j,
-                            "WEIGHTS_0": acc_w,
-                        },
-                        "indices": acc_idx,
-                        "material": 0,
-                    }
-                ],
-            }
-        ],
+        "materials": [material],
+        "meshes": [mesh_obj],
         "skins": [
             {
                 "name": "SMPL24Skin",
@@ -694,6 +790,23 @@ def to_skinned_gltf(
         "bufferViews": views,
         "accessors": accessors,
     }
+    if bv_img is not None:
+        doc["samplers"] = [{
+            "magFilter": 9729,
+            "minFilter": 9729,
+            "wrapS": 33071,
+            "wrapT": 33071,
+        }]
+        doc["images"] = [{
+            "bufferView": bv_img,
+            "mimeType": "image/png",
+            "name": "SliceBakedTexture",
+        }]
+        doc["textures"] = [{
+            "sampler": 0,
+            "source": 0,
+        }]
+    return doc
 
 
 def export_skinned_gltf(
@@ -702,10 +815,19 @@ def export_skinned_gltf(
     mesh: Optional[dict] = None,
     template: Optional[dict] = None,
     name: str = "SliceSkinnedBody",
+    texture_png: Optional[bytes] = None,
+    include_morph_targets: bool = False,
 ) -> str:
     """Skinned glTF 2.0 document as a JSON string."""
     return json.dumps(
-        to_skinned_gltf(smpl_fit, mesh=mesh, template=template, name=name),
+        to_skinned_gltf(
+            smpl_fit,
+            mesh=mesh,
+            template=template,
+            name=name,
+            texture_png=texture_png,
+            include_morph_targets=include_morph_targets,
+        ),
         indent=2,
     )
 
@@ -758,9 +880,18 @@ def export_skinned_glb(
     mesh: Optional[dict] = None,
     template: Optional[dict] = None,
     name: str = "SliceSkinnedBody",
+    texture_png: Optional[bytes] = None,
+    include_morph_targets: bool = False,
 ) -> bytes:
     """Skinned glTF 2.0 binary (.glb) container for Unity/Blender/web viewers."""
-    doc = to_skinned_gltf(smpl_fit, mesh=mesh, template=template, name=name)
+    doc = to_skinned_gltf(
+        smpl_fit,
+        mesh=mesh,
+        template=template,
+        name=name,
+        texture_png=texture_png,
+        include_morph_targets=include_morph_targets,
+    )
     return pack_glb(doc)
 
 

@@ -1,0 +1,107 @@
+"""Tests for OpenUSD (.usda / 64-byte-aligned .usdz) UsdSkel + PBR texture export and Blender 5.3.0 import."""
+
+import io
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+from slice import anim3d, evaluate, pipeline, smpl, texture3d, usd
+
+
+class TestOpenUsdExport(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bmps = [evaluate.draw_case(pose=p)[0] for p in ("stand", "walk", "tpose")]
+        cls.skels = [pipeline.ESTIMATOR.estimate(b, "adult") for b in cls.bmps]
+        cls.fit = smpl.fit(cls.skels[0])
+        cls.tex_png = texture3d.bake_texture_from_image(
+            cls.bmps[0], cls.skels[0], cls.fit, size=128
+        )["png_bytes"]
+        cls.clip = anim3d.fit_sequence(cls.skels, fps=12.0, smooth_window=3, lock_feet=True)
+
+    def test_static_usda_and_aligned_usdz_with_texture(self):
+        usda_text = usd.export_usda(self.fit, name="TestAvatar", texture_asset="texture.png")
+        self.assertTrue(usda_text.startswith("#usda 1.0"))
+        self.assertIn('defaultPrim = "TestAvatar"', usda_text)
+        self.assertIn('string schema = "slice.usd/1.0"', usda_text)
+        self.assertIn('string state = "predicted"', usda_text)
+        self.assertIn('def SkelRoot "TestAvatar"', usda_text)
+        self.assertIn('def Skeleton "Skeleton"', usda_text)
+        self.assertIn("pelvis/spine1/spine2/spine3/neck/head", usda_text)
+        self.assertIn('uniform token info:id = "UsdUVTexture"', usda_text)
+        self.assertIn("asset inputs:file = @texture.png@", usda_text)
+
+        usdz_blob = usd.export_usdz(self.fit, name="TestAvatar", texture_png=self.tex_png)
+        self.assertTrue(usd.verify_usdz_alignment(usdz_blob))
+        with zipfile.ZipFile(io.BytesIO(usdz_blob), "r") as zf:
+            names = zf.namelist()
+            self.assertEqual(names, ["TestAvatar.usda", "texture.png"])
+            for info in zf.infolist():
+                self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(zf.read("texture.png"), self.tex_png)
+
+    def test_animated_usda_and_usdz(self):
+        usda_text = usd.export_animated_usda(self.clip, name="WalkAnim")
+        self.assertIn("startTimeCode = 0", usda_text)
+        self.assertIn("endTimeCode = 2", usda_text)
+        self.assertIn("timeCodesPerSecond = 12", usda_text)
+        self.assertIn("bool footLocked = true", usda_text)
+        self.assertIn("float3[] translations.timeSamples = {", usda_text)
+        self.assertIn("quatf[] rotations.timeSamples = {", usda_text)
+
+        usdz_blob = usd.export_animated_usdz(self.clip, name="WalkAnim", texture_png=self.tex_png)
+        self.assertTrue(usd.verify_usdz_alignment(usdz_blob))
+        with zipfile.ZipFile(io.BytesIO(usdz_blob), "r") as zf:
+            self.assertEqual(zf.namelist(), ["WalkAnim.usda", "texture.png"])
+
+        with self.assertRaises(ValueError):
+            usd.export_animated_usda({"frames": []})
+
+    def test_blender_native_usd_import_static_and_animated_usdz(self):
+        blender = shutil.which("blender") or "/Applications/Blender.app/Contents/MacOS/Blender"
+        if not os.path.exists(blender):
+            self.skipTest("Blender not installed")
+
+        static_usdz = usd.export_usdz(self.fit, name="BlenderStatic", texture_png=self.tex_png)
+        anim_usdz = usd.export_animated_usdz(self.clip, name="BlenderAnim", texture_png=self.tex_png)
+        with tempfile.TemporaryDirectory() as td:
+            p_static = os.path.join(td, "static.usdz")
+            p_anim = os.path.join(td, "anim.usdz")
+            with open(p_static, "wb") as f:
+                f.write(static_usdz)
+            with open(p_anim, "wb") as f:
+                f.write(anim_usdz)
+            script = os.path.join(td, "check_usd.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(
+                    "import bpy\n"
+                    "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+                    f"bpy.ops.wm.usd_import(filepath={p_static!r})\n"
+                    "arms = [o for o in bpy.data.objects if o.type == 'ARMATURE']\n"
+                    "meshes = [o for o in bpy.data.objects if o.type == 'MESH']\n"
+                    "assert len(arms) == 1, f'expected 1 static armature, got {len(arms)}'\n"
+                    "assert len(arms[0].data.bones) == 24, f'expected 24 bones, got {len(arms[0].data.bones)}'\n"
+                    "assert len(meshes) == 1 and len(meshes[0].data.vertices) > 200\n"
+                    "assert len(meshes[0].data.uv_layers) >= 1, 'missing UV layer'\n"
+                    "assert len(bpy.data.images) >= 1, 'missing embedded USDZ texture image'\n"
+                    "\n"
+                    "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+                    f"bpy.ops.wm.usd_import(filepath={p_anim!r})\n"
+                    "arms2 = [o for o in bpy.data.objects if o.type == 'ARMATURE']\n"
+                    "assert len(arms2) == 1 and len(arms2[0].data.bones) == 24\n"
+                    "assert len(bpy.data.actions) >= 1, 'no SkelAnimation action imported'\n"
+                    "print('BLENDER_OPENUSD_OK', len(arms2[0].data.bones), len(bpy.data.actions))\n"
+                )
+            res = subprocess.run(
+                [blender, "--background", "--python", script],
+                capture_output=True, text=True, timeout=90,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + "\n" + res.stdout)
+            self.assertIn("BLENDER_OPENUSD_OK", res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

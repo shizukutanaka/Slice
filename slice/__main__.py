@@ -106,7 +106,7 @@ from . import (ascii, bvh, coco, gltf, heatmap, paf, svg)
 from . import (evid)
 from . import (imgqual)
 from . import (human)
-from . import (depth, mesh, smpl)
+from . import (anim3d, depth, mesh, smpl, unity)
 
 
 def _cmd_analyze(a) -> int:
@@ -886,6 +886,15 @@ def _cmd_mesh(a) -> int:
         print("no person detected", file=sys.stderr)
         return 1
     fit_res = smpl.fit(skel, model=a.model, template=tpl)
+    if a.format == "glb":
+        if not a.output:
+            print("--output is required for binary glb format", file=sys.stderr)
+            return 2
+        blob = mesh.export_skinned_glb(fit_res, mesh=mesh_tpl, template=tpl)
+        with open(a.output, "wb") as f:
+            f.write(blob)
+        print(f"wrote {a.output} ({len(blob)} bytes)", file=sys.stderr)
+        return 0
     if a.format == "obj":
         text = mesh.export_obj(fit_res, mesh=mesh_tpl, template=tpl,
                                posed=not a.rest)
@@ -897,6 +906,84 @@ def _cmd_mesh(a) -> int:
         print(f"wrote {a.output}", file=sys.stderr)
     else:
         print(text, end="")
+    return 0
+
+
+def _load_image_sequence(paths: list[str], est, model: str | None):
+    skels = []
+    for p in paths:
+        with open(p, "rb") as f:
+            bmp = bitmap.decode(f.read())
+        skel = est.estimate(bmp, model or "adult")
+        if skel.joints:
+            skels.append(skel)
+    return skels
+
+
+def _cmd_anim3d(a) -> int:
+    """Export multi-frame 3D SMPL-24 animation as GLB, glTF 2.0, or 3D BVH."""
+    est = (pipeline.ROBUST_ESTIMATOR if a.robust
+           else pipeline.ESTIMATOR)
+    try:
+        skels = _load_image_sequence(a.images, est, a.model)
+    except (bitmap.UnsupportedFormat, OSError) as e:
+        print(f"cannot load image: {e}", file=sys.stderr)
+        return 2
+    if not skels:
+        print("no person detected in any frame", file=sys.stderr)
+        return 1
+    clip = anim3d.fit_sequence(
+        skels, fps=a.fps, smooth_window=a.smooth, model=a.model,
+    )
+    if a.format == "glb":
+        if not a.output:
+            print("--output is required for binary glb format", file=sys.stderr)
+            return 2
+        blob = anim3d.export_animated_glb(clip)
+        with open(a.output, "wb") as f:
+            f.write(blob)
+        print(f"wrote {a.output} ({len(blob)} bytes, {clip['n_frames']} frames)",
+              file=sys.stderr)
+        return 0
+    if a.format == "bvh":
+        text = anim3d.export_bvh_3d(clip)
+        if a.output:
+            with open(a.output, "w", encoding="utf-8") as f:
+                f.write(text)
+            with open(a.output + ".json", "w", encoding="utf-8") as f:
+                json.dump(anim3d.bvh_3d_report(clip), f, indent=2)
+            print(f"wrote {a.output} (+ .json sidecar, {clip['n_frames']} frames)",
+                  file=sys.stderr)
+        else:
+            print(text, end="")
+        return 0
+    text = anim3d.export_animated_gltf(clip)
+    if a.output:
+        with open(a.output, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"wrote {a.output} ({clip['n_frames']} frames)", file=sys.stderr)
+    else:
+        print(text, end="")
+    return 0
+
+
+def _cmd_unity(a) -> int:
+    """Export a Unity-ready Humanoid package (.glb, .obj, JSON, C# postprocessor)."""
+    est = (pipeline.ROBUST_ESTIMATOR if a.robust
+           else pipeline.ESTIMATOR)
+    try:
+        skels = _load_image_sequence(a.images, est, a.model)
+    except (bitmap.UnsupportedFormat, OSError) as e:
+        print(f"cannot load image: {e}", file=sys.stderr)
+        return 2
+    if not skels:
+        print("no person detected in any frame", file=sys.stderr)
+        return 1
+    payload = skels[0] if len(skels) == 1 else skels
+    res = unity.export_unity_package(
+        payload, a.output, fps=a.fps, model=a.model,
+    )
+    print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -1766,13 +1853,13 @@ def main(argv=None) -> int:
     sp.set_defaults(fn=_cmd_smpl)
 
     ms = sub.add_parser(
-        "mesh", help="export parametric SMPL-24 skinned mesh (glTF 2.0 / OBJ)")
+        "mesh", help="export parametric SMPL-24 skinned mesh (glTF / GLB / OBJ)")
     ms.add_argument("image")
     ms.add_argument("--model", choices=sorted(BODY_MODELS),
                     default=None)
     ms.add_argument("--robust", action="store_true",
                     help="robust estimation profile")
-    ms.add_argument("--format", choices=("gltf", "obj"), default="gltf",
+    ms.add_argument("--format", choices=("gltf", "glb", "obj"), default="gltf",
                     help="output format (default gltf)")
     ms.add_argument("--template", default=None,
                     help="external SMPL joint template JSON path")
@@ -1781,8 +1868,38 @@ def main(argv=None) -> int:
     ms.add_argument("--rest", action="store_true",
                     help="for OBJ: export unposed rest T-pose mesh")
     ms.add_argument("-o", "--output",
-                    help="write mesh file (defaults to stdout)")
+                    help="write mesh file (defaults to stdout for gltf/obj)")
     ms.set_defaults(fn=_cmd_mesh)
+
+    a3 = sub.add_parser(
+        "anim3d",
+        help="export multi-frame 3D SMPL-24 animation (GLB / glTF / 3D BVH)")
+    a3.add_argument("images", nargs="+", help="ordered sequence of frame images")
+    a3.add_argument("--model", choices=sorted(BODY_MODELS), default=None)
+    a3.add_argument("--robust", action="store_true",
+                    help="robust estimation profile")
+    a3.add_argument("--format", choices=("glb", "gltf", "bvh"), default="glb",
+                    help="output format (default glb)")
+    a3.add_argument("--fps", type=float, default=24.0,
+                    help="playback frame rate (default 24)")
+    a3.add_argument("--smooth", type=int, default=3,
+                    help="temporal smoothing window (default 3)")
+    a3.add_argument("-o", "--output", help="output file path")
+    a3.set_defaults(fn=_cmd_anim3d)
+
+    un = sub.add_parser(
+        "unity",
+        help="export Unity Humanoid package (.glb, .obj, JSON, C# postprocessor)")
+    un.add_argument("images", nargs="+",
+                    help="one image (static) or ordered frames (animated)")
+    un.add_argument("--model", choices=sorted(BODY_MODELS), default=None)
+    un.add_argument("--robust", action="store_true",
+                    help="robust estimation profile")
+    un.add_argument("--fps", type=float, default=24.0,
+                    help="animation frame rate for multi-frame input (default 24)")
+    un.add_argument("-o", "--output", required=True,
+                    help="output directory for the Unity package")
+    un.set_defaults(fn=_cmd_unity)
 
     pp = sub.add_parser(
         "people", help="rank foreground components as people")

@@ -35,6 +35,11 @@
   .btn-row button { margin-top: 0; flex: 1; padding: 6px 8px; font-size: 12px; }
   .btn-sec { background: #2a303c; color: #dce3ec; }
   .btn-sec.active { background: #2f6fdb; color: #fff; }
+  #anim3d-ctrl { margin-top: 8px; padding: 8px; border-radius: 6px;
+    background: #14171d; border: 1px solid #2a2e38; }
+  #anim3d-ctrl[hidden] { display: none; }
+  #scrub3d { width: 100%; margin: 6px 0 4px; accent-color: #2f6fdb; }
+  #frameLabel { font-size: 11px; color: #9fb0c6; display: flex; justify-content: space-between; }
   .leg { margin-top: 10px; font-size: 12px; color: #999; }
   .sw { display: inline-block; position: relative; width: 24px; height: 10px;
     margin-right: 6px; vertical-align: -1px; }
@@ -53,7 +58,7 @@
 <body>
 <div id="drop">
   <div id="hint">画像をドラッグ＆ドロップ<br>または クリックして選択<br>
-    <small>PNG / BMP（JPEG・WebPは Pillow 導入時）</small></div>
+    <small>PNG / BMP（複数枚で3Dアニメーション生成）</small></div>
   <canvas id="cv" hidden></canvas>
   <canvas id="cv3d" hidden></canvas>
   <div id="hud3d" hidden>3D SMPL-24 <span class="tag pred">predicted</span> — ドラッグで回転 / ホイールで拡大</div>
@@ -69,10 +74,20 @@
   <h2>3D (SMPL-24)</h2>
   <div id="mesh3d-meta">—</div>
   <label><input type="checkbox" id="showSkel3d" checked> 3D SMPL骨格を表示</label>
+  <div id="anim3d-ctrl" hidden>
+    <div id="frameLabel"><span id="framePos">Frame 1 / 1</span><span id="frameFps">24 fps</span></div>
+    <input type="range" id="scrub3d" min="0" max="0" value="0">
+    <div class="btn-row">
+      <button id="play3d" class="btn-sec">▶ 再生</button>
+      <button id="dlAnimGlb" class="btn-sec">Anim GLB</button>
+      <button id="dlAnimBvh" class="btn-sec">3D BVH</button>
+    </div>
+  </div>
   <div class="btn-row">
     <button id="dlGlb" class="btn-sec" disabled>GLB</button>
     <button id="dlGltf" class="btn-sec" disabled>glTF</button>
     <button id="dlObj" class="btn-sec" disabled>OBJ</button>
+    <button id="dlUnity" class="btn-sec" disabled>Unity</button>
   </div>
   <button id="reset3d" class="btn-sec" hidden>3D 視点リセット</button>
   <h2>Style</h2><div id="style">—</div>
@@ -86,7 +101,7 @@
     <span class="sw predicted" style="color:#ff9600" aria-hidden="true"></span>Predicted（推定）
   </div>
 </div>
-<input id="file" type="file" accept="image/*" hidden>
+<input id="file" type="file" accept="image/*" multiple hidden>
 <script>
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const cv3d = document.getElementById('cv3d'), ctx3d = cv3d.getContext('2d');
@@ -96,17 +111,22 @@ const file = document.getElementById('file');
 const mode2dBtn = document.getElementById('mode2d');
 const mode3dBtn = document.getElementById('mode3d');
 const reset3dBtn = document.getElementById('reset3d');
+const animCtrl = document.getElementById('anim3d-ctrl');
+const scrub3d = document.getElementById('scrub3d');
+const play3dBtn = document.getElementById('play3d');
 let doc = null, img = new Image(), imgURL = null, lastBlob = null;
-let meshData = null, viewMode = '2d';
+let meshData = null, animClip = null, animFramesB64 = null;
+let animIdx = 0, animPlaying = false, animRaf = 0, animLastTs = 0;
+let viewMode = '2d';
 let yaw = 0.42, pitch = 0.14, zoom = 2.65, dragging = false, lastX = 0, lastY = 0;
 
 drop.onclick = () => { if (viewMode === '2d' || !doc) file.click(); };
 cv3d.onclick = e => e.stopPropagation();
-file.onchange = () => file.files[0] && analyze(file.files[0]);
+file.onchange = () => file.files.length && handleFiles(file.files);
 drop.ondragover = e => { e.preventDefault(); drop.classList.add('drag'); };
 drop.ondragleave = () => drop.classList.remove('drag');
 drop.ondrop = e => { e.preventDefault(); drop.classList.remove('drag');
-  e.dataTransfer.files[0] && analyze(e.dataTransfer.files[0]); };
+  e.dataTransfer.files.length && handleFiles(e.dataTransfer.files); };
 document.getElementById('showPred').onchange = draw;
 document.getElementById('showSkel3d').onchange = () => viewMode === '3d' && draw3d();
 document.getElementById('save').onclick = save;
@@ -116,6 +136,14 @@ reset3dBtn.onclick = () => { yaw = 0.42; pitch = 0.14; zoom = 2.65; draw3d(); };
 document.getElementById('dlGlb').onclick = () => downloadMesh('glb', 'slice_body.glb');
 document.getElementById('dlGltf').onclick = () => downloadMesh('gltf', 'slice_body.gltf');
 document.getElementById('dlObj').onclick = () => downloadMesh('obj', 'slice_body.obj');
+document.getElementById('dlUnity').onclick = downloadUnity;
+document.getElementById('dlAnimGlb').onclick = () => downloadAnim('glb', 'slice_motion.glb');
+document.getElementById('dlAnimBvh').onclick = () => downloadAnim('bvh', 'slice_motion_3d.bvh');
+play3dBtn.onclick = togglePlay3d;
+scrub3d.oninput = () => {
+  animIdx = Number(scrub3d.value) || 0;
+  applyAnimFrame(animIdx);
+};
 
 cv3d.onmousedown = e => { dragging = true; lastX = e.clientX; lastY = e.clientY; };
 if (typeof window !== 'undefined' && window.addEventListener) {
@@ -138,6 +166,30 @@ if (cv3d.addEventListener) {
   }, { passive: false });
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = reject;
+    fr.readAsDataURL(blob);
+  });
+}
+
+async function handleFiles(fileList) {
+  const list = Array.from(fileList).sort((a, b) =>
+    (a.name || '').localeCompare(b.name || ''));
+  stopPlay3d();
+  animClip = null;
+  animFramesB64 = null;
+  animCtrl.hidden = true;
+  await analyze(list[0]);
+  if (list.length > 1) {
+    animFramesB64 = await Promise.all(list.map(blobToBase64));
+    await loadAnim3d();
+    await setMode('3d');
+  }
+}
+
 async function analyze(blob) {
   lastBlob = blob;
   meshData = null;
@@ -152,10 +204,10 @@ async function analyze(blob) {
   img.onload = () => { if (viewMode === '2d') draw(); };
   img.src = imgURL;
   render_side();
-  for (const id of ['save', 'mode2d', 'mode3d', 'dlGlb', 'dlGltf', 'dlObj']) {
+  for (const id of ['save', 'mode2d', 'mode3d', 'dlGlb', 'dlGltf', 'dlObj', 'dlUnity']) {
     document.getElementById(id).disabled = false;
   }
-  if (viewMode === '3d') await loadAndDraw3d();
+  if (viewMode === '3d' && !animFramesB64) await loadAndDraw3d();
 }
 
 async function setMode(m) {
@@ -164,12 +216,17 @@ async function setMode(m) {
   mode3dBtn.classList.toggle('active', m === '3d');
   reset3dBtn.hidden = m !== '3d';
   if (m === '2d') {
+    stopPlay3d();
     cv3d.hidden = true; hud3d.hidden = true;
     draw();
   } else {
     cv.hidden = true; hint.hidden = true;
     cv3d.hidden = false; hud3d.hidden = false;
-    await loadAndDraw3d();
+    if (animClip) {
+      applyAnimFrame(animIdx);
+    } else {
+      await loadAndDraw3d();
+    }
   }
 }
 
@@ -193,15 +250,113 @@ async function loadAndDraw3d() {
   draw3d();
 }
 
-async function downloadMesh(fmt, filename) {
-  if (!lastBlob) return;
-  const res = await fetch(`/mesh?format=${fmt}`, { method: 'POST', body: lastBlob });
-  if (!res.ok) return;
-  const blob = await res.blob();
+async function loadAnim3d() {
+  if (!animFramesB64 || animFramesB64.length < 2) return;
+  document.getElementById('mesh3d-meta').textContent =
+    `3D アニメーションフィット中 (${animFramesB64.length} frames)…`;
+  const res = await fetch('/anim3d?format=json&fps=12&smooth=3', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ frames: animFramesB64, fps: 12, smooth: 3 }),
+  });
+  const data = await res.json();
+  if (data.error) {
+    document.getElementById('mesh3d-meta').textContent = data.error;
+    return;
+  }
+  animClip = data;
+  animIdx = 0;
+  scrub3d.min = '0';
+  scrub3d.max = String(Math.max(0, animClip.frame_count - 1));
+  scrub3d.value = '0';
+  document.getElementById('frameFps').textContent = `${animClip.fps} fps`;
+  animCtrl.hidden = false;
+  applyAnimFrame(0);
+}
+
+function applyAnimFrame(idx) {
+  if (!animClip || !animClip.frames || !animClip.frames.length) return;
+  animIdx = ((idx % animClip.frames.length) + animClip.frames.length) % animClip.frames.length;
+  const fr = animClip.frames[animIdx];
+  scrub3d.value = String(animIdx);
+  document.getElementById('framePos').textContent =
+    `Frame ${animIdx + 1} / ${animClip.frame_count}`;
+  meshData = {
+    state: animClip.state,
+    vertices: fr.vertices,
+    faces: animClip.faces,
+    joints_3d: fr.joints_3d,
+    smpl_parents: animClip.smpl_parents,
+  };
+  document.getElementById('mesh3d-meta').innerHTML =
+    `<div class="row"><span>state</span><span class="tag pred">${animClip.state}</span></div>` +
+    `<div class="row"><span>frames</span><b>${animClip.frame_count} (${animClip.duration_s}s)</b></div>` +
+    `<div class="row"><span>fit_error_m</span><b>${fr.fit_error_m}m</b></div>` +
+    `<div class="row"><span>vertices / faces</span><b>${fr.vertices.length} / ${animClip.faces.length}</b></div>`;
+  if (viewMode === '3d') draw3d();
+}
+
+function togglePlay3d() {
+  if (!animClip || animClip.frame_count < 2) return;
+  if (animPlaying) { stopPlay3d(); return; }
+  animPlaying = true;
+  play3dBtn.textContent = '⏸ 一時停止';
+  animLastTs = performance.now();
+  const step = (now) => {
+    if (!animPlaying) return;
+    const interval = 1000 / Math.max(1, animClip.fps || 12);
+    if (now - animLastTs >= interval) {
+      animLastTs = now;
+      applyAnimFrame(animIdx + 1);
+    }
+    animRaf = requestAnimationFrame(step);
+  };
+  animRaf = requestAnimationFrame(step);
+}
+
+function stopPlay3d() {
+  animPlaying = false;
+  if (animRaf) { cancelAnimationFrame(animRaf); animRaf = 0; }
+  if (play3dBtn) play3dBtn.textContent = '▶ 再生';
+}
+
+function triggerDownload(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function downloadMesh(fmt, filename) {
+  if (!lastBlob) return;
+  const res = await fetch(`/mesh?format=${fmt}`, { method: 'POST', body: lastBlob });
+  if (!res.ok) return;
+  triggerDownload(await res.blob(), filename);
+}
+
+async function downloadAnim(fmt, filename) {
+  if (!animFramesB64 || animFramesB64.length < 2) return;
+  const res = await fetch(`/anim3d?format=${fmt}&fps=12&smooth=3`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ frames: animFramesB64, fps: 12, smooth: 3 }),
+  });
+  if (!res.ok) return;
+  triggerDownload(await res.blob(), filename);
+}
+
+async function downloadUnity() {
+  if (!lastBlob) return;
+  const opts = animFramesB64 && animFramesB64.length > 1
+    ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ frames: animFramesB64, fps: 12 }),
+      }
+    : { method: 'POST', body: lastBlob };
+  const res = await fetch('/unity', opts);
+  if (!res.ok) return;
+  triggerDownload(await res.blob(), 'slice_unity_package.zip');
 }
 
 function showPred() { return document.getElementById('showPred').checked; }
@@ -285,10 +440,8 @@ function draw3d() {
   for (let i = 0; i < faces.length; i++) {
     const f = faces[i];
     const a = pv[f[0]], b = pv[f[1]], c = pv[f[2]];
-    // Screen-space signed area for back-face culling
     const area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     if (area >= 0) continue;
-    // View-space face normal for directional shading
     const ux = b[3] - a[3], uy = b[4] - a[4], uz = b[2] - a[2];
     const vx = c[3] - a[3], vy = c[4] - a[4], vz = c[2] - a[2];
     let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -352,11 +505,7 @@ function render_side() {
   document.getElementById('info').textContent =
     `${obs} observed / ${prd} predicted — facing: ` +
     `${doc.skeleton.orientation.facing || '?'}${poseTxt}`;
-  // doc.warnings carry the thin-evidence codes the pipeline emitted
-  // (unknown_body_model, no_observed_torso, few_observed, ...) — a doc
-  // with caveats must not render identically to a clean one
   const warns = doc.warnings || [];
-  // textContent, not innerHTML: warnings come from the stored doc
   const wbox = document.getElementById('warnings');
   wbox.replaceChildren(...warns.map(w => {
     const el = document.createElement('div');
@@ -379,7 +528,6 @@ function render_side() {
      'limb_symmetry']
     .filter(k => R[k] != null)
     .map(k => `<div class="row"><span>${k}</span><b>${R[k]}</b></div>`).join('');
-  // basis = the audit string saying why each joint sits where it does
   document.getElementById('joints').innerHTML = Object.entries(J)
     .map(([n,j]) => `<div class="row" title="${(j.basis||'').replace(/"/g,'')}">` +
       `<span>${n}</span>` +

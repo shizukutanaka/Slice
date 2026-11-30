@@ -202,6 +202,8 @@ python3 -m slice serve --port 8000
 | POST | `/depth?model=&robust=1` | 画像bytes → 単眼3D深度 JSON（`state: predicted`） |
 | POST | `/smpl?model=&robust=1` | 画像bytes → SMPL-24 θ/β フィット JSON（`state: predicted`） |
 | POST | `/mesh?format=gltf\|glb\|obj\|json` | 画像bytes → 3D スキニングメッシュ（GLB/glTF/OBJ/ビューア用JSON） |
+| POST | `/anim3d?format=glb\|gltf\|bvh\|json` | 複数フレームJSON → 3D アニメーション（GLB/glTF/3D BVH/ビューア用JSON） |
+| POST | `/unity` | 画像bytes または 複数フレームJSON → Unity Humanoid パッケージ（`.zip`） |
 | GET | `/knowledge` | 保存済み一覧 |
 | GET | `/knowledge/<id>` | 個別取得 |
 | GET | `/overlay/<id>.png` | 骨格オーバーレイPNG |

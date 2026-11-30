@@ -166,6 +166,95 @@ Path({str(report)!r}).write_text(json.dumps(data), encoding="utf-8")
                     # BVH rounds each offset to two decimals, before accumulation.
                     self.assertAlmostEqual(actual, target, delta=0.04)
 
+    @unittest.skipUnless(_BLENDER, "Blender not found; set BLENDER_BIN")
+    def test_blender_skinned_gltf_and_obj_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = demo.run(directory)
+            report = Path(directory) / "blender-skinned-report.json"
+            code = f"""\
+import bpy
+import json
+from pathlib import Path
+
+def mesh_bounds(obj, deps):
+    ev = obj.evaluated_get(deps)
+    me = ev.to_mesh()
+    verts = [obj.matrix_world @ v.co for v in me.vertices]
+    xs = [v.x for v in verts]
+    ys = [v.y for v in verts]
+    zs = [v.z for v in verts]
+    n_verts, n_polys = len(me.vertices), len(me.polygons)
+    ev.to_mesh_clear()
+    return {{
+        "n_verts": n_verts,
+        "n_polys": n_polys,
+        "bbox_min": [min(xs), min(ys), min(zs)],
+        "bbox_max": [max(xs), max(ys), max(zs)],
+    }}
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+res_gltf = bpy.ops.import_scene.gltf(filepath={out["skinned_gltf"]!r})
+if res_gltf != {{"FINISHED"}}:
+    raise RuntimeError(f"skinned glTF import returned {{res_gltf}}")
+bpy.context.view_layer.update()
+deps = bpy.context.evaluated_depsgraph_get()
+arm = next(o for o in bpy.context.scene.objects if o.type == "ARMATURE")
+mesh_obj = next(
+    o for o in bpy.context.scene.objects
+    if o.type == "MESH" and o.name != "Icosphere"
+)
+gltf_info = {{
+    "armature_bones": [b.name for b in arm.data.bones],
+    "vgroups": len(mesh_obj.vertex_groups),
+    "modifiers": [m.type for m in mesh_obj.modifiers],
+    "state": mesh_obj.get("state"),
+    **mesh_bounds(mesh_obj, deps),
+}}
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+res_obj = bpy.ops.wm.obj_import(filepath={out["obj"]!r})
+if res_obj != {{"FINISHED"}}:
+    raise RuntimeError(f"OBJ import returned {{res_obj}}")
+bpy.context.view_layer.update()
+deps = bpy.context.evaluated_depsgraph_get()
+obj_mesh = next(o for o in bpy.context.scene.objects if o.type == "MESH")
+obj_info = mesh_bounds(obj_mesh, deps)
+
+Path({str(report)!r}).write_text(
+    json.dumps({{"gltf": gltf_info, "obj": obj_info}}), encoding="utf-8"
+)
+"""
+            result = subprocess.run(
+                [_BLENDER, "--background", "--factory-startup",
+                 "--python-exit-code", "1", "--python-expr", code],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertTrue(report.is_file(), result.stdout)
+            data = json.loads(report.read_text(encoding="utf-8"))
+
+        g = data["gltf"]
+        o = data["obj"]
+        self.assertEqual(len(g["armature_bones"]), 24)
+        self.assertIn("pelvis", g["armature_bones"])
+        self.assertIn("head", g["armature_bones"])
+        self.assertEqual(g["vgroups"], 24)
+        self.assertIn("ARMATURE", g["modifiers"])
+        self.assertEqual(g["state"], "predicted")
+        self.assertGreater(g["n_verts"], 500)
+        self.assertGreater(g["n_polys"], 800)
+        self.assertEqual(o["n_verts"], g["n_verts"])
+        self.assertEqual(o["n_polys"], g["n_polys"])
+        # Height in Blender Z-up is realistic (~1.2m - 2.0m)
+        height_m = g["bbox_max"][2] - g["bbox_min"][2]
+        self.assertGreater(height_m, 1.0)
+        self.assertLess(height_m, 2.2)
+        # Evaluated skinned glTF and posed OBJ match in world space
+        for a, b in zip(g["bbox_min"], o["bbox_min"]):
+            self.assertAlmostEqual(a, b, delta=0.01)
+        for a, b in zip(g["bbox_max"], o["bbox_max"]):
+            self.assertAlmostEqual(a, b, delta=0.01)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -191,14 +191,15 @@ def _estimate_body_height_px(
 
     if candidates_obs:
         candidates_obs.sort()
-        # Use 80th percentile to be robust to a single noisy landmark while
-        # still reflecting the least-foreshortened (truest-length) bones.
-        idx = min(len(candidates_obs) - 1, int(0.80 * (len(candidates_obs) - 1)))
-        return candidates_obs[idx], "observed_bone_envelope"
+        # Median is robust both to a couple of foreshortened limbs and to
+        # stylized/long limbs that would otherwise inflate body height and
+        # create phantom foreshortening on the torso and legs.
+        idx = len(candidates_obs) // 2
+        return candidates_obs[idx], "observed_bone_median"
     if candidates_all:
         candidates_all.sort()
-        idx = min(len(candidates_all) - 1, int(0.80 * (len(candidates_all) - 1)))
-        return candidates_all[idx], "predicted_bone_envelope"
+        idx = len(candidates_all) // 2
+        return candidates_all[idx], "predicted_bone_median"
     return None, "insufficient_joints"
 
 
@@ -246,6 +247,9 @@ def _estimate_yaw_deg(
             mag = 40.0
         sign = 1.0 if ori.get("side", "left") == "left" else -1.0
         return round(sign * mag, 2), "three_quarter_foreshortening"
+
+    if facing == "front" and ori.get("symmetry", 0.0) >= 0.85:
+        return 0.0, "front_planar"
 
     if ratios:
         cos_y = sum(ratios) / len(ratios)

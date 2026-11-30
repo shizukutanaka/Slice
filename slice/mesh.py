@@ -295,6 +295,7 @@ def build_mesh(
         ("abdomen",     3,  6, 0.135 * r_lat, 0.095 * r_sag, 0.150 * r_lat, 0.105 * r_sag),
         ("chest",       6,  9, 0.150 * r_lat, 0.105 * r_sag, 0.165 * r_lat, 0.105 * r_sag),
         ("neck",        9, 12, 0.068 * r_lat, 0.062 * r_sag, 0.056 * r_lat, 0.054 * r_sag),
+        ("neck_upper", 12, 15, 0.056 * r_lat, 0.054 * r_sag, 0.050 * r_lat, 0.050 * r_sag),
         # Collars & arms
         ("collar_l",   13, 16, 0.055 * r_lat, 0.055 * r_sag, 0.052 * r_lat, 0.052 * r_sag),
         ("collar_r",   14, 17, 0.055 * r_lat, 0.055 * r_sag, 0.052 * r_lat, 0.052 * r_sag),
@@ -318,6 +319,25 @@ def build_mesh(
             verts, faces, j_idx, j_wts, part_faces, name,
             rest[j0], rest[j1], r0u, r0v, r1u, r1v, j0, j1,
             radial_segments=radial_segments, rings=rings,
+        )
+
+    # Smooth joint-cap spheres at major articulation joints so 90-deg limb
+    # bends (e.g. arms lowered from T-pose, bent knees/elbows) stay rounded.
+    joint_caps = [
+        ("shoulder_cap_l", 16, 13, 0.055 * r_lat),
+        ("shoulder_cap_r", 17, 14, 0.055 * r_lat),
+        ("elbow_cap_l",    18, 16, 0.042 * r_lat),
+        ("elbow_cap_r",    19, 17, 0.042 * r_lat),
+        ("hip_cap_l",       1,  0, 0.084 * r_lat),
+        ("hip_cap_r",       2,  0, 0.084 * r_lat),
+        ("knee_cap_l",      4,  1, 0.059 * r_lat),
+        ("knee_cap_r",      5,  2, 0.059 * r_lat),
+    ]
+    for name, j_main, j_parent, rad in joint_caps:
+        _add_ellipsoid(
+            verts, faces, j_idx, j_wts, part_faces, name,
+            rest[j_main], rad, rad, rad, j_main, j_parent,
+            radial_segments=max(8, radial_segments), stacks=4,
         )
 
     # Head ellipsoid centered slightly above the SMPL head joint

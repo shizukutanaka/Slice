@@ -4,6 +4,9 @@
     POST /analyze[?model=..&save=1]   raw image body -> Knowledge JSON
     POST /analyze?multi=1           -> {"people": [docs], "count": n}
     POST /audit[?model=..&robust=1]  raw image body -> self-audit JSON
+    POST /depth[?model=..&robust=1]  raw image body -> monocular 3D depth JSON
+    POST /smpl[?model=..&robust=1]   raw image body -> SMPL-24 theta/beta JSON
+    POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1] -> 3D mesh
     GET  /knowledge            list stored knowledge ids
     GET  /knowledge/<id>       one stored document
     GET  /overlay/<id>         PNG overlay (requires ?save=1 at analyze)
@@ -22,7 +25,8 @@ from typing import Optional
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-from . import __version__, bitmap, knowledge, pipeline, plans, render, selfcheck
+from . import (__version__, bitmap, depth, knowledge, mesh, pipeline, plans,
+               render, selfcheck, smpl)
 
 _VIEWER = os.path.join(os.path.dirname(__file__), "viewer.html")
 
@@ -128,10 +132,19 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _bytes(self, body, ctype, code=200):
+    def _bytes(self, body, ctype, code=200, headers=None, meter_key=None):
+        extra_headers = dict(headers or {})
+        if meter_key is not None and 200 <= code < 300:
+            usage = self.metering.record(
+                meter_key, now=self._billing_now)
+            if usage["remaining"] is not None:
+                extra_headers["X-Quota-Remaining"] = str(
+                    usage["remaining"])
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in extra_headers.items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -225,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._loopback_boundary() or not self._require_auth():
             return
         url = urlparse(self.path)
-        if url.path not in ("/analyze", "/audit"):
+        if url.path not in ("/analyze", "/audit", "/depth", "/smpl", "/mesh"):
             return self._error(404, "not found")
         meter_key = (self._api_key()
                      if self.metering is not None else None)
@@ -246,6 +259,12 @@ class Handler(BaseHTTPRequestHandler):
         model = (qs.get("model") or [None])[0]
         if url.path == "/audit":
             return self._audit(raw, qs, model, meter_key)
+        if url.path == "/depth":
+            return self._depth(raw, qs, model, meter_key)
+        if url.path == "/smpl":
+            return self._smpl(raw, qs, model, meter_key)
+        if url.path == "/mesh":
+            return self._mesh(raw, qs, model, meter_key)
         if qs.get("multi"):
             return self._analyze_multi(raw, qs, model, meter_key)
         try:
@@ -277,6 +296,86 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             return self._error(422, f"audit failed: {e}")
         self._json(res, meter_key=meter_key)
+
+    def _estimate_skeleton(self, raw, qs, model):
+        try:
+            bmp = bitmap.decode(raw)
+        except bitmap.UnsupportedFormat as e:
+            self._error(415, str(e))
+            return None
+        except Exception as e:  # noqa: BLE001
+            self._error(422, f"decode failed: {e}")
+            return None
+        est = (pipeline.ROBUST_ESTIMATOR if qs.get("robust")
+               else pipeline.ESTIMATOR)
+        skel = est.estimate(bmp, model or "adult")
+        if not skel.joints:
+            self._error(422, "no person detected")
+            return None
+        return skel
+
+    def _depth(self, raw, qs, model, meter_key=None):
+        skel = self._estimate_skeleton(raw, qs, model)
+        if skel is None:
+            return
+        self._json(depth.estimate(skel, model=model), meter_key=meter_key)
+
+    def _smpl(self, raw, qs, model, meter_key=None):
+        skel = self._estimate_skeleton(raw, qs, model)
+        if skel is None:
+            return
+        self._json(smpl.fit(skel, model=model), meter_key=meter_key)
+
+    def _mesh(self, raw, qs, model, meter_key=None):
+        fmt = ((qs.get("format") or ["gltf"])[0] or "gltf").lower()
+        if fmt not in ("gltf", "glb", "obj", "json"):
+            return self._error(400, f"unsupported mesh format: {fmt}")
+        skel = self._estimate_skeleton(raw, qs, model)
+        if skel is None:
+            return
+        d_res = depth.estimate(skel, model=model)
+        fit_res = smpl.fit(skel, depth_result=d_res, model=model)
+        if fmt == "json":
+            rest_mesh = mesh.build_mesh(fit_res["betas"])
+            fk = smpl.forward_kinematics(
+                fit_res["betas"], fit_res["thetas"], fit_res["transl"]
+            )
+            posed = mesh.skin_mesh(rest_mesh, fk)
+            payload = {
+                "schema": "slice.smpl.mesh.preview/1.0",
+                "state": fit_res["state"],
+                "basis": posed["basis"],
+                "fit_error_m": fit_res["fit_error_m"],
+                "depth_spread_m": d_res["depth_spread_m"],
+                "camera_yaw_deg": d_res["camera_yaw_deg"],
+                "vertices": [[round(c, 4) for c in v] for v in posed["vertices"]],
+                "normals": [[round(c, 4) for c in n] for n in posed["normals"]],
+                "faces": [list(f) for f in posed["faces"]],
+                "joints_3d": [[round(c, 4) for c in p] for p in fk["joints"]],
+                "smpl_joints": list(smpl.SMPL_JOINTS),
+                "smpl_parents": list(smpl.SMPL_PARENTS),
+            }
+            return self._json(payload, meter_key=meter_key)
+        if fmt == "glb":
+            blob = mesh.export_skinned_glb(fit_res)
+            return self._bytes(
+                blob, "model/gltf-binary",
+                headers={"Content-Disposition": 'attachment; filename="slice_body.glb"'},
+                meter_key=meter_key,
+            )
+        if fmt == "obj":
+            text = mesh.export_obj(fit_res, posed=not bool(qs.get("rest")))
+            return self._bytes(
+                text.encode("utf-8"), "text/plain; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="slice_body.obj"'},
+                meter_key=meter_key,
+            )
+        text = mesh.export_skinned_gltf(fit_res)
+        return self._bytes(
+            text.encode("utf-8"), "model/gltf+json; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="slice_body.gltf"'},
+            meter_key=meter_key,
+        )
 
     def _overlay_path(self, kid: str) -> str:
         return os.path.join(self.store.root, kid + ".overlay.png")

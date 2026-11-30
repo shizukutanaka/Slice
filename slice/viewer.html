@@ -88,6 +88,7 @@
       <button id="play3d" class="btn-sec">▶ 再生</button>
       <button id="dlAnimGlb" class="btn-sec">Anim GLB</button>
       <button id="dlAnimBvh" class="btn-sec">3D BVH</button>
+      <button id="dlAnimVrma" class="btn-sec">VRMA</button>
     </div>
   </div>
   <div class="btn-row">
@@ -176,6 +177,8 @@ if (dlVrmBtn) dlVrmBtn.onclick = downloadVrm;
 document.getElementById('dlUnity').onclick = downloadUnity;
 document.getElementById('dlAnimGlb').onclick = () => downloadAnim('glb', 'slice_motion.glb');
 document.getElementById('dlAnimBvh').onclick = () => downloadAnim('bvh', 'slice_motion_3d.bvh');
+const dlAnimVrmaBtn = document.getElementById('dlAnimVrma');
+if (dlAnimVrmaBtn) dlAnimVrmaBtn.onclick = () => downloadAnim('vrma', 'slice_motion.vrma');
 play3dBtn.onclick = togglePlay3d;
 scrub3d.oninput = () => {
   animIdx = Number(scrub3d.value) || 0;

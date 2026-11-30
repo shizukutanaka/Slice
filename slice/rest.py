@@ -9,7 +9,8 @@
     POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1&texture=1&morph_targets=1] -> 3D mesh
     POST /texture3d[?size=256&format=png|json&model=..&robust=1] -> baked UV photo texture
     POST /vrm[?texture=1&texture_size=256&morph_targets=1&posed=0&name=..&model=..&robust=1] -> VRM 1.0 avatar (.vrm)
-    POST /anim3d[?format=glb|gltf|bvh|json&fps=24&smooth=3] -> 3D animation
+    POST /anim3d[?format=glb|gltf|bvh|vrma|json&fps=24&smooth=3&lock_feet=1] -> 3D animation
+    POST /vrma[?fps=24&smooth=3&lock_feet=1&name=..] -> VRM Animation 1.0 (.vrma)
     POST /unity[?fps=24&model=..&robust=1] -> Unity Humanoid package (.zip)
     POST /scene3d[?format=glb|gltf|obj|json&top_k=5&split_touching=1] -> multi-person 3D scene
     GET  /knowledge            list stored knowledge ids
@@ -35,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from . import (__version__, anim3d, bitmap, depth, knowledge, mesh, pipeline,
-               plans, render, scene3d, selfcheck, smpl, texture3d, unity, vrm)
+               plans, render, scene3d, selfcheck, smpl, texture3d, unity, vrm, vrma)
 
 _VIEWER = os.path.join(os.path.dirname(__file__), "viewer.html")
 
@@ -248,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         if url.path not in ("/analyze", "/audit", "/depth", "/smpl", "/mesh",
-                            "/texture3d", "/vrm", "/anim3d", "/unity", "/scene3d"):
+                            "/texture3d", "/vrm", "/vrma", "/anim3d", "/unity", "/scene3d"):
             return self._error(404, "not found")
         meter_key = (self._api_key()
                      if self.metering is not None else None)
@@ -279,6 +280,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._texture3d(raw, qs, model, meter_key)
         if url.path == "/vrm":
             return self._vrm(raw, qs, model, meter_key)
+        if url.path == "/vrma":
+            qs_vrma = dict(qs)
+            qs_vrma["format"] = ["vrma"]
+            return self._anim3d(raw, qs_vrma, model, meter_key)
         if url.path == "/anim3d":
             return self._anim3d(raw, qs, model, meter_key)
         if url.path == "/unity":
@@ -574,7 +579,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _anim3d(self, raw, qs, model, meter_key=None):
         fmt = ((qs.get("format") or ["glb"])[0] or "glb").lower()
-        if fmt not in ("glb", "gltf", "bvh", "json"):
+        if fmt not in ("glb", "gltf", "bvh", "vrma", "json"):
             return self._error(400, f"unsupported anim3d format: {fmt}")
         parsed = self._decode_frame_sequence(raw, qs, model)
         if parsed is None:
@@ -614,6 +619,14 @@ class Handler(BaseHTTPRequestHandler):
                 "frames": frames_out,
             }
             return self._json(payload, meter_key=meter_key)
+        if fmt == "vrma":
+            anim_name = (qs.get("name") or ["SliceMotion"])[0] or "SliceMotion"
+            blob = vrma.export_vrma_bytes(clip, name=anim_name)
+            return self._bytes(
+                blob, "model/gltf-binary",
+                headers={"Content-Disposition": 'attachment; filename="slice_motion.vrma"'},
+                meter_key=meter_key,
+            )
         if fmt == "bvh":
             text = anim3d.export_bvh_3d(clip)
             return self._bytes(

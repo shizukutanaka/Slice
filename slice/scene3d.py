@@ -1,0 +1,434 @@
+"""Multi-person 3D metric scene reconstruction and combined export.
+
+Places multiple 2D-detected people from the same image frame into a shared
+right-handed Y-up metric 3D scene (meters):
+
+  1. Per-person monocular 3D depth (`depth.estimate`) and SMPL-24 θ/β fitting
+     (`smpl.fit`).
+  2. Monocular pinhole relative depth-from-scale:
+       f_px   = focal_factor * max(frame_width, frame_height)
+       Z_cam  = f_px / max(1.0, px_per_m)
+       X_w    = (u_pelvis - frame_width / 2) * Z_cam / f_px
+       Z_w    = mean(Z_cam) - Z_cam   (+Z toward camera, right-handed Y-up)
+  3. Ground-plane contact alignment (`min_y == ground_y`).
+  4. Non-overlap XZ separation guard (`min_separation_m`).
+
+Honesty contract
+----------------
+World positions, relative depths, ground-plane alignment, and skinned meshes
+are inferred from a single 2D image and are explicitly tagged
+`state = "predicted"` with full provenance `basis`.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from . import depth, mesh, smpl
+from .skeleton import PREDICTED, Skeleton
+
+_PERSON_PALETTE: Tuple[Tuple[float, float, float, float], ...] = (
+    (0.46, 0.68, 0.88, 1.0),  # steel blue
+    (0.86, 0.56, 0.42, 1.0),  # terracotta
+    (0.50, 0.78, 0.62, 1.0),  # sage green
+    (0.76, 0.62, 0.86, 1.0),  # lavender
+    (0.86, 0.76, 0.44, 1.0),  # ochre
+    (0.52, 0.78, 0.84, 1.0),  # teal
+)
+
+
+def _fk_for(fit_res: dict, template: Optional[dict] = None) -> dict:
+    kw = {}
+    if template is not None:
+        if "j_template" in template:
+            kw["j_template"] = template["j_template"]
+        if "j_shapedirs" in template:
+            kw["j_shapedirs"] = template["j_shapedirs"]
+    return smpl.forward_kinematics(
+        fit_res["betas"], fit_res["thetas"], fit_res["transl"], **kw
+    )
+
+
+def _pelvis_u_px(skel: Skeleton) -> float:
+    """Horizontal center of a skeleton in image pixels."""
+    if "pelvis" in skel.joints:
+        return float(skel.joints["pelvis"].x)
+    hips = [skel.joints[k].x for k in ("hip_l", "hip_r") if k in skel.joints]
+    if hips:
+        return sum(hips) / len(hips)
+    xs = [j.x for j in skel.joints.values()]
+    return (sum(xs) / len(xs)) if xs else float(skel.image_width) * 0.5
+
+
+def reconstruct_scene(
+    skeletons: Sequence[Skeleton],
+    *,
+    model: Optional[str] = None,
+    template: Optional[dict] = None,
+    focal_factor: float = 1.2,
+    ground_y: float = 0.0,
+    min_separation_m: float = 0.45,
+    iterations: int = 10,
+) -> dict:
+    """Reconstruct a shared metric 3D scene from multiple skeletons in one frame."""
+    valid = [s for s in skeletons if s.joints]
+    if not valid:
+        return {
+            "schema": "slice.scene3d/1.0",
+            "state": PREDICTED,
+            "basis": "no skeletons with joints provided",
+            "person_count": 0,
+            "ground_y_m": round(float(ground_y), 4),
+            "focal_px": 0.0,
+            "people": [],
+            "pairwise_distances_m": [],
+        }
+
+    frame_w = max(int(s.image_width) for s in valid) or 640
+    frame_h = max(int(s.image_height) for s in valid) or 480
+    focal_px = float(focal_factor) * float(max(frame_w, frame_h))
+
+    raw_people: List[dict] = []
+    cam_zs: List[float] = []
+
+    for idx, skel in enumerate(valid):
+        d_res = depth.estimate(skel, model=model)
+        fit_res = smpl.fit(
+            skel,
+            depth_result=d_res,
+            template=template,
+            model=model,
+            iterations=iterations,
+        )
+        px_per_m = max(1.0, float(d_res.get("px_per_m") or 100.0))
+        z_cam = focal_px / px_per_m
+        u_px = _pelvis_u_px(skel)
+        x_w = (u_px - 0.5 * frame_w) * (z_cam / max(1.0, focal_px))
+
+        # Compute local posed mesh bounds for ground-plane contact alignment.
+        rest_mesh = mesh.build_mesh(fit_res["betas"], template=template)
+        fk = _fk_for(fit_res, template)
+        posed = mesh.skin_mesh(rest_mesh, fk)
+        ys = [v[1] for v in posed["vertices"]]
+        xs = [v[0] for v in posed["vertices"]]
+        zs = [v[2] for v in posed["vertices"]]
+        min_y = min(ys) if ys else 0.0
+        dy = float(ground_y) - min_y
+
+        cam_zs.append(z_cam)
+        raw_people.append({
+            "index": idx,
+            "name": f"Person_{idx + 1:02d}",
+            "u_px": u_px,
+            "z_cam": z_cam,
+            "x_w": x_w,
+            "y_offset": dy,
+            "depth": d_res,
+            "smpl_fit": fit_res,
+            "local_bounds": (
+                [min(xs), min(ys), min(zs)],
+                [max(xs), max(ys), max(zs)],
+            ),
+            "collision_adjusted": False,
+        })
+
+    mean_z_cam = sum(cam_zs) / len(cam_zs)
+    for p in raw_people:
+        # Closer person (smaller z_cam) has larger +Z in right-handed glTF Y-up.
+        p["z_w"] = mean_z_cam - p["z_cam"]
+
+    # Non-overlap XZ guard: gently push apart pairs closer than min_separation_m.
+    if min_separation_m > 0.0 and len(raw_people) > 1:
+        for _ in range(4):
+            moved = False
+            for i in range(len(raw_people)):
+                for j in range(i + 1, len(raw_people)):
+                    dx = raw_people[j]["x_w"] - raw_people[i]["x_w"]
+                    dz = raw_people[j]["z_w"] - raw_people[i]["z_w"]
+                    dist = math.hypot(dx, dz)
+                    if dist < min_separation_m:
+                        push = 0.5 * (min_separation_m - dist) + 1e-4
+                        if dist < 1e-6:
+                            ux, uz = 1.0, 0.0
+                        else:
+                            ux, uz = dx / dist, dz / dist
+                        raw_people[i]["x_w"] -= ux * push
+                        raw_people[i]["z_w"] -= uz * push
+                        raw_people[j]["x_w"] += ux * push
+                        raw_people[j]["z_w"] += uz * push
+                        raw_people[i]["collision_adjusted"] = True
+                        raw_people[j]["collision_adjusted"] = True
+                        moved = True
+            if not moved:
+                break
+
+    people_out: List[dict] = []
+    for p in raw_people:
+        off = [round(p["x_w"], 5), round(p["y_offset"], 5), round(p["z_w"], 5)]
+        bmin, bmax = p["local_bounds"]
+        world_bmin = [round(bmin[k] + off[k], 5) for k in range(3)]
+        world_bmax = [round(bmax[k] + off[k], 5) for k in range(3)]
+
+        # Store a shifted copy of smpl_fit with world_offset baked into transl.
+        base_t = p["smpl_fit"]["transl"]
+        shifted_fit = dict(p["smpl_fit"])
+        shifted_fit["transl"] = [
+            round(float(base_t[0]) + off[0], 6),
+            round(float(base_t[1]) + off[1], 6),
+            round(float(base_t[2]) + off[2], 6),
+        ]
+        people_out.append({
+            "index": p["index"],
+            "name": p["name"],
+            "state": PREDICTED,
+            "world_offset_m": off,
+            "camera_distance_m": round(p["z_cam"], 4),
+            "collision_adjusted": p["collision_adjusted"],
+            "bounds_m": {"min": world_bmin, "max": world_bmax},
+            "depth": p["depth"],
+            "smpl_fit": shifted_fit,
+        })
+
+    pairwise: List[dict] = []
+    for i in range(len(people_out)):
+        for j in range(i + 1, len(people_out)):
+            a = people_out[i]["world_offset_m"]
+            b = people_out[j]["world_offset_m"]
+            d = math.sqrt(
+                (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
+            )
+            pairwise.append({
+                "a": people_out[i]["name"],
+                "b": people_out[j]["name"],
+                "distance_m": round(d, 4),
+            })
+
+    return {
+        "schema": "slice.scene3d/1.0",
+        "state": PREDICTED,
+        "basis": (
+            f"monocular pinhole depth-from-scale (focal_px={round(focal_px, 1)}), "
+            f"ground_y={round(float(ground_y), 3)}m contact, "
+            f"min_separation={round(float(min_separation_m), 3)}m"
+        ),
+        "person_count": len(people_out),
+        "ground_y_m": round(float(ground_y), 4),
+        "focal_px": round(focal_px, 2),
+        "people": people_out,
+        "pairwise_distances_m": pairwise,
+    }
+
+
+def _decode_embedded_buffer(doc: dict) -> bytes:
+    bufs = doc.get("buffers") or []
+    if not bufs:
+        return b""
+    uri = bufs[0].get("uri", "")
+    prefix = "data:application/octet-stream;base64,"
+    if not uri.startswith(prefix):
+        raise ValueError("expected embedded base64 buffer URI in skinned glTF")
+    return base64.b64decode(uri[len(prefix):])
+
+
+def to_scene_gltf(
+    scene: dict,
+    *,
+    template: Optional[dict] = None,
+    name: str = "SliceScene3D",
+) -> dict:
+    """Combine all people in a reconstructed 3D scene into one skinned glTF 2.0 dict."""
+    people = scene.get("people") or []
+    if not people:
+        raise ValueError("scene contains no people to export")
+
+    merged_bin = bytearray()
+    merged_views: List[dict] = []
+    merged_accessors: List[dict] = []
+    merged_nodes: List[dict] = []
+    merged_materials: List[dict] = []
+    merged_meshes: List[dict] = []
+    merged_skins: List[dict] = []
+    root_nodes: List[int] = []
+
+    for idx, person in enumerate(people):
+        p_name = person["name"]
+        sub = mesh.to_skinned_gltf(
+            person["smpl_fit"],
+            template=template,
+            name=p_name,
+        )
+        sub_bin = _decode_embedded_buffer(sub)
+
+        # Align merged buffer to 4 bytes before appending each person's blob.
+        while len(merged_bin) % 4:
+            merged_bin.append(0)
+        bin_base = len(merged_bin)
+        merged_bin.extend(sub_bin)
+
+        view_base = len(merged_views)
+        acc_base = len(merged_accessors)
+        node_base = len(merged_nodes)
+        mat_idx = len(merged_materials)
+        mesh_idx = len(merged_meshes)
+        skin_idx = len(merged_skins)
+
+        for v in sub["bufferViews"]:
+            nv = dict(v)
+            nv["buffer"] = 0
+            nv["byteOffset"] = int(v.get("byteOffset", 0)) + bin_base
+            merged_views.append(nv)
+
+        for a in sub["accessors"]:
+            na = dict(a)
+            na["bufferView"] = int(a["bufferView"]) + view_base
+            merged_accessors.append(na)
+
+        for n in sub["nodes"]:
+            nn = dict(n)
+            if "children" in nn:
+                nn["children"] = [c + node_base for c in nn["children"]]
+            if "mesh" in nn:
+                nn["mesh"] = mesh_idx
+            if "skin" in nn:
+                nn["skin"] = skin_idx
+            elif "name" in nn:
+                nn["name"] = f"{p_name}_{nn['name']}"
+            merged_nodes.append(nn)
+
+        # Wrap each person's skeleton + mesh under a dedicated group node so
+        # Blender/Unity glTF importers create one Armature per person.
+        person_root_idx = len(merged_nodes)
+        merged_nodes.append({
+            "name": f"{p_name}_Root",
+            "children": [int(rn) + node_base for rn in sub["scenes"][0]["nodes"]],
+            "extras": {
+                "state": PREDICTED,
+                "world_offset_m": person["world_offset_m"],
+                "camera_distance_m": person["camera_distance_m"],
+            },
+        })
+        root_nodes.append(person_root_idx)
+
+        color = list(_PERSON_PALETTE[idx % len(_PERSON_PALETTE)])
+        merged_materials.append({
+            "name": f"{p_name}Material",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": color,
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.72,
+            },
+        })
+
+        for m in sub["meshes"]:
+            nm = {
+                "name": m["name"],
+                "primitives": [
+                    {
+                        "attributes": {
+                            k: int(v) + acc_base
+                            for k, v in prim["attributes"].items()
+                        },
+                        "indices": int(prim["indices"]) + acc_base,
+                        "material": mat_idx,
+                    }
+                    for prim in m["primitives"]
+                ],
+            }
+            merged_meshes.append(nm)
+
+        for s in sub["skins"]:
+            ns = {
+                "name": f"{p_name}_SMPL24Skin",
+                "skeleton": int(s["skeleton"]) + node_base,
+                "joints": [int(j) + node_base for j in s["joints"]],
+                "inverseBindMatrices": int(s["inverseBindMatrices"]) + acc_base,
+            }
+            merged_skins.append(ns)
+
+    uri = "data:application/octet-stream;base64," + base64.b64encode(
+        bytes(merged_bin)
+    ).decode("ascii")
+
+    return {
+        "asset": {
+            "version": "2.0",
+            "generator": "slice",
+            "extras": {
+                "schema": "slice.scene3d/1.0",
+                "state": PREDICTED,
+                "person_count": len(people),
+                "basis": scene.get("basis", ""),
+            },
+        },
+        "scene": 0,
+        "scenes": [{"name": name, "nodes": root_nodes}],
+        "nodes": merged_nodes,
+        "materials": merged_materials,
+        "meshes": merged_meshes,
+        "skins": merged_skins,
+        "buffers": [{"byteLength": len(merged_bin), "uri": uri}],
+        "bufferViews": merged_views,
+        "accessors": merged_accessors,
+    }
+
+
+def export_scene_gltf(
+    scene: dict,
+    *,
+    template: Optional[dict] = None,
+    name: str = "SliceScene3D",
+) -> str:
+    """Serialize a multi-person 3D scene as a self-contained glTF 2.0 JSON string."""
+    doc = to_scene_gltf(scene, template=template, name=name)
+    return json.dumps(doc, indent=2)
+
+
+def export_scene_glb(
+    scene: dict,
+    *,
+    template: Optional[dict] = None,
+    name: str = "SliceScene3D",
+) -> bytes:
+    """Serialize a multi-person 3D scene as a binary GLB 2.0 container."""
+    doc = to_scene_gltf(scene, template=template, name=name)
+    return mesh.pack_glb(doc)
+
+
+def export_scene_obj(
+    scene: dict,
+    *,
+    template: Optional[dict] = None,
+) -> str:
+    """Serialize all people in a 3D scene as a multi-object Wavefront OBJ."""
+    people = scene.get("people") or []
+    if not people:
+        raise ValueError("scene contains no people to export")
+
+    lines = [
+        "# Slice multi-person 3D scene (Wavefront OBJ)",
+        f"# schema: {scene.get('schema', 'slice.scene3d/1.0')}",
+        f"# state: {PREDICTED}",
+        f"# person_count: {len(people)}",
+        f"# basis: {scene.get('basis', '')}",
+    ]
+    v_offset = 0
+    for person in people:
+        fit_res = person["smpl_fit"]
+        rest_mesh = mesh.build_mesh(fit_res["betas"], template=template)
+        fk = _fk_for(fit_res, template)
+        posed = mesh.skin_mesh(rest_mesh, fk)
+        lines.append(f"o {person['name']}")
+        for v in posed["vertices"]:
+            lines.append(f"v {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}")
+        for n in posed["normals"]:
+            lines.append(f"vn {n[0]:.6f} {n[1]:.6f} {n[2]:.6f}")
+        for a, b, c in posed["faces"]:
+            ia = a + 1 + v_offset
+            ib = b + 1 + v_offset
+            ic = c + 1 + v_offset
+            lines.append(f"f {ia}//{ia} {ib}//{ib} {ic}//{ic}")
+        v_offset += len(posed["vertices"])
+    return "\n".join(lines) + "\n"

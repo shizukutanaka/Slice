@@ -1,0 +1,143 @@
+"""Tests for 3D REST endpoints (/depth, /smpl, /mesh) and viewer 3D hooks."""
+
+from __future__ import annotations
+
+import json
+import struct
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from slice import bitmap, evaluate, knowledge, rest
+
+
+class _TestHandler(rest.Handler):
+    pass
+
+
+class TestRest3D(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmpdir = tempfile.TemporaryDirectory()
+        _TestHandler.store = knowledge.KnowledgeStore(cls._tmpdir.name)
+        _TestHandler.token = None
+        _TestHandler.metering = None
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _TestHandler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        bmp, _ = evaluate.draw_case()
+        cls.fig_png = bitmap.encode_png(bmp)
+        cls.blank_png = bitmap.encode_png(
+            bitmap.Bitmap(64, 64, bytearray([240] * (64 * 64 * 3)))
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls._tmpdir.cleanup()
+
+    def setUp(self):
+        _TestHandler.token = None
+
+    def _post(self, path: str, body: bytes, token: str | None = None):
+        headers = {"Content-Type": "application/octet-stream"}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        req = Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=body,
+            headers=headers,
+            method="POST",
+        )
+        with urlopen(req, timeout=15) as resp:
+            return resp.status, dict(resp.headers.items()), resp.read()
+
+    def test_depth_endpoint(self):
+        code, _, raw = self._post("/depth", self.fig_png)
+        self.assertEqual(code, 200)
+        doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual(doc["state"], "predicted")
+        self.assertIn("joints", doc)
+        self.assertGreater(len(doc["joints"]), 8)
+        self.assertTrue(
+            all(j["z_state"] == "predicted" for j in doc["joints"].values())
+        )
+
+    def test_smpl_endpoint(self):
+        code, _, raw = self._post("/smpl", self.fig_png)
+        self.assertEqual(code, 200)
+        doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual(doc["state"], "predicted")
+        self.assertEqual(len(doc["thetas"]), 72)
+        self.assertEqual(len(doc["betas"]), 10)
+
+    def test_mesh_json_preview_endpoint(self):
+        code, _, raw = self._post("/mesh?format=json", self.fig_png)
+        self.assertEqual(code, 200)
+        doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual(doc["schema"], "slice.smpl.mesh.preview/1.0")
+        self.assertEqual(doc["state"], "predicted")
+        self.assertGreater(len(doc["vertices"]), 100)
+        self.assertGreater(len(doc["faces"]), 100)
+        self.assertEqual(len(doc["joints_3d"]), 24)
+        self.assertEqual(len(doc["smpl_parents"]), 24)
+
+    def test_mesh_glb_gltf_and_obj_endpoints(self):
+        code, hdrs, glb = self._post("/mesh?format=glb", self.fig_png)
+        self.assertEqual(code, 200)
+        self.assertIn("model/gltf-binary", hdrs.get("Content-Type", ""))
+        magic, version, total_len = struct.unpack_from("<4sII", glb, 0)
+        self.assertEqual(magic, b"glTF")
+        self.assertEqual(version, 2)
+        self.assertEqual(total_len, len(glb))
+
+        code, hdrs, gltf = self._post("/mesh?format=gltf", self.fig_png)
+        self.assertEqual(code, 200)
+        self.assertIn("model/gltf+json", hdrs.get("Content-Type", ""))
+        gdoc = json.loads(gltf.decode("utf-8"))
+        self.assertEqual(gdoc["asset"]["version"], "2.0")
+        self.assertEqual(len(gdoc["skins"][0]["joints"]), 24)
+
+        code, _, obj = self._post("/mesh?format=obj", self.fig_png)
+        self.assertEqual(code, 200)
+        text = obj.decode("utf-8")
+        self.assertIn("\nv ", text)
+        self.assertIn("\nf ", text)
+
+    def test_mesh_errors_and_auth(self):
+        with self.assertRaises(HTTPError) as ctx:
+            self._post("/mesh?format=stl", self.fig_png)
+        self.assertEqual(ctx.exception.code, 400)
+
+        with self.assertRaises(HTTPError) as ctx:
+            self._post("/depth", b"not-an-image")
+        self.assertEqual(ctx.exception.code, 415)
+
+        with self.assertRaises(HTTPError) as ctx:
+            self._post("/smpl", self.blank_png)
+        self.assertEqual(ctx.exception.code, 422)
+
+        _TestHandler.token = "secret-3d"
+        with self.assertRaises(HTTPError) as ctx:
+            self._post("/mesh?format=json", self.fig_png)
+        self.assertEqual(ctx.exception.code, 401)
+
+        code, _, _ = self._post("/mesh?format=json", self.fig_png, token="secret-3d")
+        self.assertEqual(code, 200)
+
+    def test_viewer_html_contains_3d_controls(self):
+        with urlopen(f"http://127.0.0.1:{self.port}/", timeout=10) as resp:
+            html = resp.read().decode("utf-8")
+        self.assertIn('id="mode3d"', html)
+        self.assertIn('id="cv3d"', html)
+        self.assertIn("/mesh?format=json", html)
+        self.assertIn("downloadMesh('glb'", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

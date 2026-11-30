@@ -197,8 +197,11 @@ python3 -m slice serve --port 8000
 
 | メソッド | パス | 説明 |
 |---|---|---|
-| GET | `/` | 2Dスケルトンビューア |
+| GET | `/` | 2Dスケルトン＋3D SMPL-24 メッシュビューア（ドラッグ回転・GLB/glTF/OBJ 出力） |
 | POST | `/analyze?model=&save=1` | 画像bytes → Knowledge JSON |
+| POST | `/depth?model=&robust=1` | 画像bytes → 単眼3D深度 JSON（`state: predicted`） |
+| POST | `/smpl?model=&robust=1` | 画像bytes → SMPL-24 θ/β フィット JSON（`state: predicted`） |
+| POST | `/mesh?format=gltf\|glb\|obj\|json` | 画像bytes → 3D スキニングメッシュ（GLB/glTF/OBJ/ビューア用JSON） |
 | GET | `/knowledge` | 保存済み一覧 |
 | GET | `/knowledge/<id>` | 個別取得 |
 | GET | `/overlay/<id>.png` | 骨格オーバーレイPNG |

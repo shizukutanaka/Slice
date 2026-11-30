@@ -204,6 +204,7 @@ python3 -m slice serve --port 8000
 | POST | `/mesh?format=gltf\|glb\|obj\|json` | 画像bytes → 3D スキニングメッシュ（GLB/glTF/OBJ/ビューア用JSON） |
 | POST | `/anim3d?format=glb\|gltf\|bvh\|json` | 複数フレームJSON → 3D アニメーション（GLB/glTF/3D BVH/ビューア用JSON） |
 | POST | `/unity` | 画像bytes または 複数フレームJSON → Unity Humanoid パッケージ（`.zip`） |
+| POST | `/scene3d?format=glb\|gltf\|obj\|json` | 画像bytes → 複数人 3D シーン統合出力（GLB/glTF/OBJ/ビューア用JSON） |
 | GET | `/knowledge` | 保存済み一覧 |
 | GET | `/knowledge/<id>` | 個別取得 |
 | GET | `/overlay/<id>.png` | 骨格オーバーレイPNG |

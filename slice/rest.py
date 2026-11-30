@@ -9,6 +9,7 @@
     POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1] -> 3D mesh
     POST /anim3d[?format=glb|gltf|bvh|json&fps=24&smooth=3] -> 3D animation
     POST /unity[?fps=24&model=..&robust=1] -> Unity Humanoid package (.zip)
+    POST /scene3d[?format=glb|gltf|obj|json&top_k=5&split_touching=1] -> multi-person 3D scene
     GET  /knowledge            list stored knowledge ids
     GET  /knowledge/<id>       one stored document
     GET  /overlay/<id>         PNG overlay (requires ?save=1 at analyze)
@@ -32,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from . import (__version__, anim3d, bitmap, depth, knowledge, mesh, pipeline,
-               plans, render, selfcheck, smpl, unity)
+               plans, render, scene3d, selfcheck, smpl, unity)
 
 _VIEWER = os.path.join(os.path.dirname(__file__), "viewer.html")
 
@@ -245,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         if url.path not in ("/analyze", "/audit", "/depth", "/smpl", "/mesh",
-                            "/anim3d", "/unity"):
+                            "/anim3d", "/unity", "/scene3d"):
             return self._error(404, "not found")
         meter_key = (self._api_key()
                      if self.metering is not None else None)
@@ -276,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._anim3d(raw, qs, model, meter_key)
         if url.path == "/unity":
             return self._unity(raw, qs, model, meter_key)
+        if url.path == "/scene3d":
+            return self._scene3d(raw, qs, model, meter_key)
         if qs.get("multi"):
             return self._analyze_multi(raw, qs, model, meter_key)
         try:
@@ -531,6 +534,91 @@ class Handler(BaseHTTPRequestHandler):
         return self._bytes(
             buf.getvalue(), "application/zip",
             headers={"Content-Disposition": 'attachment; filename="slice_unity_package.zip"'},
+            meter_key=meter_key,
+        )
+
+    def _scene3d(self, raw, qs, model, meter_key=None):
+        """Reconstruct a multi-person 3D metric scene and export GLB/glTF/OBJ/JSON."""
+        fmt = ((qs.get("format") or ["glb"])[0] or "glb").lower()
+        if fmt not in ("glb", "gltf", "obj", "json"):
+            return self._error(400, f"unsupported scene3d format: {fmt}")
+        try:
+            top_k = int((qs.get("top_k") or [5])[0])
+            min_sep = float((qs.get("min_separation") or [0.45])[0])
+        except ValueError:
+            return self._error(400, "invalid top_k or min_separation parameter")
+        if not 1 <= top_k <= 16 or min_sep < 0:
+            return self._error(400, "top_k must be 1..16 and min_separation >= 0")
+        try:
+            bmp = bitmap.decode(raw)
+        except bitmap.UnsupportedFormat as e:
+            return self._error(415, str(e))
+        except Exception as e:  # noqa: BLE001
+            return self._error(422, f"decode failed: {e}")
+
+        est = (pipeline.ROBUST_ESTIMATOR if qs.get("robust")
+               else pipeline.ESTIMATOR)
+        fn = est.estimate_split if qs.get("split_touching") else est.estimate_multi
+        skels = fn(bmp, model or "adult", top_k=top_k)
+        scene = scene3d.reconstruct_scene(
+            skels, model=model, min_separation_m=min_sep
+        )
+        if scene["person_count"] == 0:
+            return self._error(422, "no person detected")
+        if fmt == "json":
+            people_out = []
+            palette = scene3d._PERSON_PALETTE
+            for idx, p in enumerate(scene["people"]):
+                fit_res = p["smpl_fit"]
+                rest_mesh = mesh.build_mesh(fit_res["betas"])
+                fk = smpl.forward_kinematics(
+                    fit_res["betas"], fit_res["thetas"], fit_res["transl"]
+                )
+                posed = mesh.skin_mesh(rest_mesh, fk)
+                rgba = palette[idx % len(palette)]
+                people_out.append({
+                    "index": p["index"],
+                    "name": p["name"],
+                    "color": [int(round(rgba[0] * 255)),
+                              int(round(rgba[1] * 255)),
+                              int(round(rgba[2] * 255))],
+                    "world_offset_m": p["world_offset_m"],
+                    "camera_distance_m": p["camera_distance_m"],
+                    "fit_error_m": fit_res["fit_error_m"],
+                    "vertices": [[round(c, 4) for c in v] for v in posed["vertices"]],
+                    "faces": [list(f) for f in posed["faces"]],
+                    "joints_3d": [[round(c, 4) for c in pt] for pt in fk["joints"]],
+                })
+            payload = {
+                "schema": "slice.scene3d.preview/1.0",
+                "state": scene["state"],
+                "basis": scene["basis"],
+                "person_count": scene["person_count"],
+                "ground_y_m": scene["ground_y_m"],
+                "pairwise_distances_m": scene["pairwise_distances_m"],
+                "smpl_joints": list(smpl.SMPL_JOINTS),
+                "smpl_parents": list(smpl.SMPL_PARENTS),
+                "people": people_out,
+            }
+            return self._json(payload, meter_key=meter_key)
+        if fmt == "obj":
+            text = scene3d.export_scene_obj(scene)
+            return self._bytes(
+                text.encode("utf-8"), "text/plain; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="slice_scene.obj"'},
+                meter_key=meter_key,
+            )
+        if fmt == "gltf":
+            text = scene3d.export_scene_gltf(scene)
+            return self._bytes(
+                text.encode("utf-8"), "model/gltf+json; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="slice_scene.gltf"'},
+                meter_key=meter_key,
+            )
+        blob = scene3d.export_scene_glb(scene)
+        return self._bytes(
+            blob, "model/gltf-binary",
+            headers={"Content-Disposition": 'attachment; filename="slice_scene.glb"'},
             meter_key=meter_key,
         )
 

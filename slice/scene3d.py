@@ -27,7 +27,7 @@ import json
 import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from . import depth, mesh, smpl
+from . import anim3d, depth, mesh, smpl
 from .skeleton import PREDICTED, Skeleton
 
 _PERSON_PALETTE: Tuple[Tuple[float, float, float, float], ...] = (
@@ -432,3 +432,389 @@ def export_scene_obj(
             lines.append(f"f {ia}//{ia} {ib}//{ib} {ic}//{ic}")
         v_offset += len(posed["vertices"])
     return "\n".join(lines) + "\n"
+
+
+def _track_people_across_frames(
+    frame_skeletons: Sequence[Sequence[Skeleton]],
+) -> List[List[Skeleton]]:
+    """Assign frame-by-frame multi-person skeletons into consistent person tracks."""
+    non_empty = [
+        [s for s in fr if s.joints]
+        for fr in frame_skeletons
+    ]
+    first_idx = next((i for i, fr in enumerate(non_empty) if fr), None)
+    if first_idx is None:
+        return []
+
+    # Seed tracks from the first non-empty frame ordered left-to-right.
+    seed = sorted(non_empty[first_idx], key=_pelvis_u_px)
+    n_frames = len(non_empty)
+    tracks: List[List[Optional[Skeleton]]] = [[None] * n_frames for _ in seed]
+    last_u: List[float] = []
+    for t_idx, skel in enumerate(seed):
+        tracks[t_idx][first_idx] = skel
+        last_u.append(_pelvis_u_px(skel))
+
+    for f_idx in range(first_idx + 1, n_frames):
+        cands = list(non_empty[f_idx])
+        if not cands:
+            continue
+        used_cands = set()
+        # Greedy minimum horizontal distance assignment.
+        pairs = []
+        for t_idx, lu in enumerate(last_u):
+            for c_idx, skel in enumerate(cands):
+                pairs.append((abs(_pelvis_u_px(skel) - lu), t_idx, c_idx))
+        pairs.sort(key=lambda item: item[0])
+        matched_tracks = set()
+        for _, t_idx, c_idx in pairs:
+            if t_idx in matched_tracks or c_idx in used_cands:
+                continue
+            tracks[t_idx][f_idx] = cands[c_idx]
+            last_u[t_idx] = _pelvis_u_px(cands[c_idx])
+            matched_tracks.add(t_idx)
+            used_cands.add(c_idx)
+
+    # Backfill / forward-fill any missed frame so every track has n_frames skeletons.
+    filled: List[List[Skeleton]] = []
+    for tr in tracks:
+        first_valid = next(s for s in tr if s is not None)
+        cur = first_valid
+        seq: List[Skeleton] = []
+        for s in tr:
+            if s is not None:
+                cur = s
+            seq.append(cur)
+        filled.append(seq)
+    return filled
+
+
+def reconstruct_animated_scene(
+    frame_skeletons: Sequence[Sequence[Skeleton]],
+    *,
+    fps: float = 24.0,
+    smooth_window: int = 3,
+    model: Optional[str] = None,
+    template: Optional[dict] = None,
+    focal_factor: float = 1.2,
+    ground_y: float = 0.0,
+    min_separation_m: float = 0.45,
+    lock_feet: bool = True,
+    iterations: int = 10,
+) -> dict:
+    """Track multiple people across frames and reconstruct a shared animated 3D scene."""
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    tracks = _track_people_across_frames(frame_skeletons)
+    n_frames = len(frame_skeletons)
+    if not tracks:
+        return {
+            "schema": "slice.scene3d.anim/1.0",
+            "state": PREDICTED,
+            "basis": "no skeletons with joints provided",
+            "fps": float(fps),
+            "n_frames": n_frames,
+            "duration_s": 0.0,
+            "person_count": 0,
+            "ground_y_m": round(float(ground_y), 4),
+            "people": [],
+            "pairwise_distances_m": [],
+        }
+
+    all_skels = [s for tr in tracks for s in tr]
+    frame_w = max(int(s.image_width) for s in all_skels) or 640
+    frame_h = max(int(s.image_height) for s in all_skels) or 480
+    focal_px = float(focal_factor) * float(max(frame_w, frame_h))
+
+    raw_people: List[dict] = []
+    cam_zs: List[float] = []
+    for idx, tr_skels in enumerate(tracks):
+        clip = anim3d.fit_sequence(
+            tr_skels,
+            fps=fps,
+            smooth_window=smooth_window,
+            template=template,
+            model=model,
+            iterations=iterations,
+            lock_feet=lock_feet,
+            ground_y=ground_y,
+        )
+        d_first = depth.estimate(tr_skels[0], model=model)
+        px_per_m = max(1.0, float(d_first.get("px_per_m") or 100.0))
+        z_cam = focal_px / px_per_m
+        u_vals = sorted(_pelvis_u_px(s) for s in tr_skels)
+        u_med = u_vals[len(u_vals) // 2]
+        x_w = (u_med - 0.5 * frame_w) * (z_cam / max(1.0, focal_px))
+        cam_zs.append(z_cam)
+        raw_people.append({
+            "index": idx,
+            "name": f"Person_{idx + 1:02d}",
+            "x_w": x_w,
+            "z_cam": z_cam,
+            "clip": clip,
+            "collision_adjusted": False,
+        })
+
+    mean_z_cam = sum(cam_zs) / len(cam_zs)
+    for p in raw_people:
+        p["z_w"] = mean_z_cam - p["z_cam"]
+
+    if min_separation_m > 0.0 and len(raw_people) > 1:
+        for _ in range(4):
+            moved = False
+            for i in range(len(raw_people)):
+                for j in range(i + 1, len(raw_people)):
+                    dx = raw_people[j]["x_w"] - raw_people[i]["x_w"]
+                    dz = raw_people[j]["z_w"] - raw_people[i]["z_w"]
+                    dist = math.hypot(dx, dz)
+                    if dist < min_separation_m:
+                        push = 0.5 * (min_separation_m - dist) + 1e-4
+                        ux, uz = (1.0, 0.0) if dist < 1e-6 else (dx / dist, dz / dist)
+                        raw_people[i]["x_w"] -= ux * push
+                        raw_people[i]["z_w"] -= uz * push
+                        raw_people[j]["x_w"] += ux * push
+                        raw_people[j]["z_w"] += uz * push
+                        raw_people[i]["collision_adjusted"] = True
+                        raw_people[j]["collision_adjusted"] = True
+                        moved = True
+            if not moved:
+                break
+
+    people_out: List[dict] = []
+    for p in raw_people:
+        off = [round(p["x_w"], 5), 0.0, round(p["z_w"], 5)]
+        clip = dict(p["clip"])
+        shifted_frames = []
+        for fr in clip["frames"]:
+            nfr = dict(fr)
+            tr = fr["transl"]
+            nfr["transl"] = [
+                round(float(tr[0]) + off[0], 5),
+                round(float(tr[1]) + off[1], 5),
+                round(float(tr[2]) + off[2], 5),
+            ]
+            shifted_frames.append(nfr)
+        clip["frames"] = shifted_frames
+        ff = dict(clip["first_fit"])
+        ff["transl"] = list(shifted_frames[0]["transl"])
+        clip["first_fit"] = ff
+        people_out.append({
+            "index": p["index"],
+            "name": p["name"],
+            "state": PREDICTED,
+            "world_offset_m": off,
+            "camera_distance_m": round(p["z_cam"], 4),
+            "collision_adjusted": p["collision_adjusted"],
+            "foot_lock": clip.get("foot_lock"),
+            "clip": clip,
+        })
+
+    pairwise: List[dict] = []
+    for i in range(len(people_out)):
+        for j in range(i + 1, len(people_out)):
+            a = people_out[i]["world_offset_m"]
+            b = people_out[j]["world_offset_m"]
+            d = math.hypot(a[0] - b[0], a[2] - b[2])
+            pairwise.append({
+                "a": people_out[i]["name"],
+                "b": people_out[j]["name"],
+                "distance_m": round(d, 4),
+            })
+
+    return {
+        "schema": "slice.scene3d.anim/1.0",
+        "state": PREDICTED,
+        "basis": (
+            f"multi-person 2D->3D track assignment + pinhole depth-from-scale "
+            f"(focal_px={round(focal_px, 1)}), ground_y={round(float(ground_y), 3)}m, "
+            f"lock_feet={bool(lock_feet)}"
+        ),
+        "fps": float(fps),
+        "n_frames": n_frames,
+        "duration_s": round((n_frames - 1) / float(fps), 6) if n_frames > 1 else 0.0,
+        "person_count": len(people_out),
+        "ground_y_m": round(float(ground_y), 4),
+        "people": people_out,
+        "pairwise_distances_m": pairwise,
+    }
+
+
+def to_animated_scene_gltf(
+    anim_scene: dict,
+    *,
+    template: Optional[dict] = None,
+    name: str = "SliceAnimatedScene3D",
+    clip_name: str = "SliceSceneMotion",
+) -> dict:
+    """Combine all tracked animated people into one multi-armature animated glTF 2.0 dict."""
+    people = anim_scene.get("people") or []
+    if not people:
+        raise ValueError("animated scene contains no people to export")
+
+    merged_bin = bytearray()
+    merged_views: List[dict] = []
+    merged_accessors: List[dict] = []
+    merged_nodes: List[dict] = []
+    merged_materials: List[dict] = []
+    merged_meshes: List[dict] = []
+    merged_skins: List[dict] = []
+    merged_samplers: List[dict] = []
+    merged_channels: List[dict] = []
+    root_nodes: List[int] = []
+
+    for idx, person in enumerate(people):
+        p_name = person["name"]
+        sub = anim3d.to_animated_gltf(
+            person["clip"],
+            template=template,
+            name=p_name,
+            clip_name=f"{p_name}_Motion",
+        )
+        sub_bin = _decode_embedded_buffer(sub)
+
+        while len(merged_bin) % 4:
+            merged_bin.append(0)
+        bin_base = len(merged_bin)
+        merged_bin.extend(sub_bin)
+
+        view_base = len(merged_views)
+        acc_base = len(merged_accessors)
+        node_base = len(merged_nodes)
+        mat_idx = len(merged_materials)
+        mesh_idx = len(merged_meshes)
+        skin_idx = len(merged_skins)
+        sampler_base = len(merged_samplers)
+
+        for v in sub["bufferViews"]:
+            nv = dict(v)
+            nv["buffer"] = 0
+            nv["byteOffset"] = int(v.get("byteOffset", 0)) + bin_base
+            merged_views.append(nv)
+
+        for acc in sub["accessors"]:
+            na = dict(acc)
+            na["bufferView"] = int(acc["bufferView"]) + view_base
+            merged_accessors.append(na)
+
+        color = list(_PERSON_PALETTE[idx % len(_PERSON_PALETTE)])
+        merged_materials.append({
+            "name": f"{p_name}_Material",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": color,
+                "metallicFactor": 0.05,
+                "roughnessFactor": 0.75,
+            },
+            "doubleSided": True,
+        })
+
+        for m in sub["meshes"]:
+            nm = {"name": f"{p_name}_Mesh", "primitives": []}
+            for prim in m["primitives"]:
+                np = {
+                    "attributes": {k: int(v) + acc_base for k, v in prim["attributes"].items()},
+                    "indices": int(prim["indices"]) + acc_base,
+                    "material": mat_idx,
+                }
+                nm["primitives"].append(np)
+            merged_meshes.append(nm)
+
+        for sk in sub["skins"]:
+            nsk = {
+                "name": f"{p_name}_Skin",
+                "inverseBindMatrices": int(sk["inverseBindMatrices"]) + acc_base,
+                "joints": [int(j) + node_base for j in sk["joints"]],
+                "skeleton": int(sk["skeleton"]) + node_base,
+            }
+            merged_skins.append(nsk)
+
+        for n in sub["nodes"]:
+            nn = dict(n)
+            nn["name"] = f"{p_name}_{n.get('name', 'Node')}"
+            if "children" in n:
+                nn["children"] = [int(c) + node_base for c in n["children"]]
+            if "mesh" in n:
+                nn["mesh"] = int(n["mesh"]) + mesh_idx
+            if "skin" in n:
+                nn["skin"] = int(n["skin"]) + skin_idx
+            merged_nodes.append(nn)
+
+        sub_roots = [int(r) + node_base for r in sub["scenes"][0]["nodes"]]
+        wrapper_idx = len(merged_nodes)
+        merged_nodes.append({"name": f"{p_name}_Root", "children": sub_roots})
+        root_nodes.append(wrapper_idx)
+
+        sub_anim = sub["animations"][0]
+        for s in sub_anim["samplers"]:
+            merged_samplers.append({
+                "input": int(s["input"]) + acc_base,
+                "interpolation": s.get("interpolation", "LINEAR"),
+                "output": int(s["output"]) + acc_base,
+            })
+        for ch in sub_anim["channels"]:
+            merged_channels.append({
+                "sampler": int(ch["sampler"]) + sampler_base,
+                "target": {
+                    "node": int(ch["target"]["node"]) + node_base,
+                    "path": ch["target"]["path"],
+                },
+            })
+
+    uri = "data:application/octet-stream;base64," + base64.b64encode(bytes(merged_bin)).decode("ascii")
+    return {
+        "asset": {
+            "version": "2.0",
+            "generator": "Slice multi-person animated 3D scene exporter",
+            "extras": {
+                "schema": "slice.scene3d.anim/gltf",
+                "state": PREDICTED,
+                "person_count": len(people),
+                "fps": anim_scene.get("fps", 24.0),
+                "n_frames": anim_scene.get("n_frames", 0),
+                "basis": anim_scene.get("basis", ""),
+            },
+        },
+        "scene": 0,
+        "scenes": [{"name": name, "nodes": root_nodes}],
+        "nodes": merged_nodes,
+        "materials": merged_materials,
+        "meshes": merged_meshes,
+        "skins": merged_skins,
+        "animations": [{
+            "name": clip_name,
+            "channels": merged_channels,
+            "samplers": merged_samplers,
+            "extras": {
+                "state": PREDICTED,
+                "person_count": len(people),
+                "fps": anim_scene.get("fps", 24.0),
+                "n_frames": anim_scene.get("n_frames", 0),
+            },
+        }],
+        "buffers": [{"byteLength": len(merged_bin), "uri": uri}],
+        "bufferViews": merged_views,
+        "accessors": merged_accessors,
+    }
+
+
+def export_animated_scene_gltf(
+    anim_scene: dict,
+    *,
+    template: Optional[dict] = None,
+    name: str = "SliceAnimatedScene3D",
+    clip_name: str = "SliceSceneMotion",
+) -> str:
+    """Serialize a multi-person animated 3D scene as glTF 2.0 JSON."""
+    doc = to_animated_scene_gltf(anim_scene, template=template, name=name, clip_name=clip_name)
+    return json.dumps(doc, indent=2)
+
+
+def export_animated_scene_glb(
+    anim_scene: dict,
+    *,
+    template: Optional[dict] = None,
+    name: str = "SliceAnimatedScene3D",
+    clip_name: str = "SliceSceneMotion",
+) -> bytes:
+    """Serialize a multi-person animated 3D scene as binary GLB 2.0."""
+    doc = to_animated_scene_gltf(anim_scene, template=template, name=name, clip_name=clip_name)
+    return mesh.pack_glb(doc)

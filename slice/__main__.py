@@ -934,6 +934,7 @@ def _cmd_anim3d(a) -> int:
         return 1
     clip = anim3d.fit_sequence(
         skels, fps=a.fps, smooth_window=a.smooth, model=a.model,
+        lock_feet=bool(getattr(a, "lock_feet", False)),
     )
     if a.format == "glb":
         if not a.output:
@@ -988,16 +989,65 @@ def _cmd_unity(a) -> int:
 
 
 def _cmd_scene3d(a) -> int:
-    """Reconstruct a multi-person 3D scene and export combined GLB/glTF/OBJ/JSON."""
+    """Reconstruct a multi-person 3D scene (static or animated) and export GLB/glTF/OBJ/JSON."""
     est = (pipeline.ROBUST_ESTIMATOR if a.robust
            else pipeline.ESTIMATOR)
+    fn = est.estimate_split if a.split_touching else est.estimate_multi
+    img_paths = list(a.images)
+    if len(img_paths) > 1:
+        frame_skels = []
+        for p in img_paths:
+            try:
+                with open(p, "rb") as f:
+                    bmp = bitmap.decode(f.read())
+            except (bitmap.UnsupportedFormat, OSError) as e:
+                print(f"cannot load {p}: {e}", file=sys.stderr)
+                return 2
+            frame_skels.append(fn(bmp, a.model or "adult", top_k=a.top_k))
+        anim_scene = scene3d.reconstruct_animated_scene(
+            frame_skels,
+            fps=a.fps,
+            smooth_window=a.smooth,
+            model=a.model,
+            min_separation_m=a.min_separation,
+            lock_feet=not a.no_lock_feet,
+        )
+        if anim_scene["person_count"] == 0:
+            print("no person detected", file=sys.stderr)
+            return 1
+        if a.format == "json":
+            text = json.dumps(anim_scene, ensure_ascii=False, indent=2)
+            if a.output:
+                with open(a.output, "w", encoding="utf-8") as f:
+                    f.write(text)
+                print(f"wrote {a.output} ({anim_scene['person_count']} people, {anim_scene['n_frames']} frames)", file=sys.stderr)
+            else:
+                print(text)
+            return 0
+        if a.format == "obj":
+            print("obj format is only supported for single-frame scene3d; use glb or gltf for animations", file=sys.stderr)
+            return 2
+        if not a.output:
+            print(f"--output is required for {a.format} format", file=sys.stderr)
+            return 2
+        if a.format == "glb":
+            blob = scene3d.export_animated_scene_glb(anim_scene)
+            with open(a.output, "wb") as f:
+                f.write(blob)
+            print(f"wrote {a.output} ({len(blob)} bytes, {anim_scene['person_count']} people, {anim_scene['n_frames']} frames)", file=sys.stderr)
+            return 0
+        text = scene3d.export_animated_scene_gltf(anim_scene)
+        with open(a.output, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"wrote {a.output} ({anim_scene['person_count']} people, {anim_scene['n_frames']} frames)", file=sys.stderr)
+        return 0
+
     try:
-        with open(a.image, "rb") as f:
+        with open(img_paths[0], "rb") as f:
             bmp = bitmap.decode(f.read())
     except (bitmap.UnsupportedFormat, OSError) as e:
-        print(f"cannot load {a.image}: {e}", file=sys.stderr)
+        print(f"cannot load {img_paths[0]}: {e}", file=sys.stderr)
         return 2
-    fn = est.estimate_split if a.split_touching else est.estimate_multi
     skels = fn(bmp, a.model or "adult", top_k=a.top_k)
     scene = scene3d.reconstruct_scene(
         skels,
@@ -1932,6 +1982,8 @@ def main(argv=None) -> int:
                     help="playback frame rate (default 24)")
     a3.add_argument("--smooth", type=int, default=3,
                     help="temporal smoothing window (default 3)")
+    a3.add_argument("--lock-feet", action="store_true",
+                    help="snap lowest foot to ground_y=0 and damp stance foot slide")
     a3.add_argument("-o", "--output", help="output file path")
     a3.set_defaults(fn=_cmd_anim3d)
 
@@ -1951,8 +2003,9 @@ def main(argv=None) -> int:
 
     s3 = sub.add_parser(
         "scene3d",
-        help="reconstruct multi-person 3D scene and export combined GLB/glTF/OBJ/JSON")
-    s3.add_argument("image", help="image containing one or more people")
+        help="reconstruct multi-person 3D scene (1 image static, 2+ images animated)")
+    s3.add_argument("images", nargs="+",
+                    help="one image (static) or ordered frames (animated multi-person scene)")
     s3.add_argument("--model", choices=sorted(BODY_MODELS), default=None)
     s3.add_argument("--robust", action="store_true",
                     help="robust estimation profile")
@@ -1962,6 +2015,12 @@ def main(argv=None) -> int:
                     help="attempt watershed splitting of touching silhouettes")
     s3.add_argument("--min-separation", type=float, default=0.45,
                     help="minimum XZ separation between people in meters (default 0.45)")
+    s3.add_argument("--fps", type=float, default=24.0,
+                    help="playback frame rate for multi-frame input (default 24)")
+    s3.add_argument("--smooth", type=int, default=3,
+                    help="temporal smoothing window for multi-frame input (default 3)")
+    s3.add_argument("--no-lock-feet", action="store_true",
+                    help="disable ground-contact foot locking on multi-frame scenes")
     s3.add_argument("--format", choices=("glb", "gltf", "obj", "json"),
                     default="glb")
     s3.add_argument("-o", "--output", default=None,

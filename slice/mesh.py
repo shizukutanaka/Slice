@@ -710,6 +710,60 @@ def export_skinned_gltf(
     )
 
 
+def pack_glb(doc: dict, bin_data: Optional[bytes] = None) -> bytes:
+    """Pack a glTF 2.0 document dict into a spec-compliant binary GLB container.
+
+    If `bin_data` is omitted, extracts the embedded base64 data URI from
+    `doc["buffers"][0]["uri"]` and stores it in the GLB BIN chunk.
+    """
+    doc_copy = json.loads(json.dumps(doc))
+    if bin_data is None:
+        bufs = doc_copy.get("buffers") or []
+        if bufs and isinstance(bufs[0].get("uri"), str):
+            uri = bufs[0]["uri"]
+            prefix = "data:application/octet-stream;base64,"
+            if not uri.startswith(prefix):
+                raise ValueError("pack_glb expects embedded base64 buffer URI or explicit bin_data")
+            bin_data = base64.b64decode(uri[len(prefix):])
+        else:
+            bin_data = b""
+
+    if doc_copy.get("buffers"):
+        doc_copy["buffers"][0] = {"byteLength": len(bin_data)}
+
+    json_bytes = json.dumps(doc_copy, separators=(",", ":")).encode("utf-8")
+    json_pad = (-len(json_bytes)) % 4
+    json_chunk = json_bytes + (b" " * json_pad)
+
+    bin_pad = (-len(bin_data)) % 4
+    bin_chunk = bin_data + (b"\x00" * bin_pad)
+
+    total_len = 12 + (8 + len(json_chunk)) + (8 + len(bin_chunk) if bin_chunk else 0)
+    out = bytearray()
+    # GLB header: magic 'glTF', version 2, total byte length
+    out.extend(struct.pack("<4sII", b"glTF", 2, total_len))
+    # Chunk 0: JSON (0x4E4F534A)
+    out.extend(struct.pack("<II", len(json_chunk), 0x4E4F534A))
+    out.extend(json_chunk)
+    # Chunk 1: BIN (0x004E4942)
+    if bin_chunk:
+        out.extend(struct.pack("<II", len(bin_chunk), 0x004E4942))
+        out.extend(bin_chunk)
+    return bytes(out)
+
+
+def export_skinned_glb(
+    smpl_fit: dict,
+    *,
+    mesh: Optional[dict] = None,
+    template: Optional[dict] = None,
+    name: str = "SliceSkinnedBody",
+) -> bytes:
+    """Skinned glTF 2.0 binary (.glb) container for Unity/Blender/web viewers."""
+    doc = to_skinned_gltf(smpl_fit, mesh=mesh, template=template, name=name)
+    return pack_glb(doc)
+
+
 def export_obj(
     smpl_fit: dict,
     *,

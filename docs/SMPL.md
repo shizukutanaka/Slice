@@ -101,11 +101,21 @@ Unity での読み込みは未検証。
    72次元 θ（`global_orient` + `body_pose`）最適化を実装済み。
    外部 SMPL テンプレート JSON は `smpl.load_template()` / `--template` で差し替え可能。
 3. **スキニング済みメッシュ出力（`slice/mesh.py`）** — 4ボーン LBS 重み
-   （`JOINTS_0` / `WEIGHTS_0`）と `inverseBindMatrices` を持つ自己完結 glTF 2.0 と
+   （`JOINTS_0` / `WEIGHTS_0`）と `inverseBindMatrices` を持つ自己完結 glTF 2.0 / バイナリ GLB と
    ポーズ済み Wavefront OBJ を出力可能。外部6890頂点SMPLメッシュ JSON は
    `mesh.load_mesh_template()` / `--mesh-template` で読み込み可能。
-4. **CLI** — `python3 -m slice depth <img.png>` / `python3 -m slice smpl <img.png>` /
-   `python3 -m slice mesh <img.png> -o body.gltf` で単体実行できる。
+4. **複数フレーム 3D アニメーション（`slice/anim3d.py`）** — 複数枚の骨格列から
+   中央値コンセンサス β と時間平滑化 θ/平行移動を求め、`animations[0]` 付きの
+   スキニング済み GLB/glTF 2.0 および複数フレーム 3D BVH（ZXY オイラー角）を出力可能。
+   Blender 5.3.0 ヘッドレスでアニメーション付き GLB と 3D BVH の読み込み・フレーム間移動を検証済み。
+5. **Unity Humanoid ブリッジ（`slice/unity.py`）** — SMPL-24 から Unity `HumanTrait.BoneName`
+   （22 ボーン）への対応表、Z反転座標変換、`HumanDescription` JSON、および
+   `Editor/SliceHumanoidPostprocessor.cs`（`AssetPostprocessor`）を含む Unity 向けパッケージを出力可能。
+   C# スクリプトは `dotnet` でコンパイル検証済みだが、Unity Editor 実機ランタイムでの読み込みは未検証。
+6. **CLI** — `python3 -m slice depth <img.png>` / `python3 -m slice smpl <img.png>` /
+   `python3 -m slice mesh <img.png> --format glb -o body.glb` /
+   `python3 -m slice anim3d f1.png f2.png -o motion.glb` /
+   `python3 -m slice unity f1.png f2.png -o unity_pkg/` で実行できる。
 
 ## 正直さ契約の継承
 

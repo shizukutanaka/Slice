@@ -106,7 +106,7 @@ from . import (ascii, bvh, coco, gltf, heatmap, paf, svg)
 from . import (evid)
 from . import (imgqual)
 from . import (human)
-from . import (anim3d, depth, mesh, scene3d, smpl, unity, vrm)
+from . import (anim3d, depth, mesh, scene3d, smpl, unity, vrm, vrma)
 
 
 def _cmd_analyze(a) -> int:
@@ -995,6 +995,16 @@ def _cmd_anim3d(a) -> int:
             print("--output is required for binary glb format", file=sys.stderr)
             return 2
         blob = anim3d.export_animated_glb(clip)
+        with open(a.output, "wb") as f:
+            f.write(blob)
+        print(f"wrote {a.output} ({len(blob)} bytes, {clip['n_frames']} frames)",
+              file=sys.stderr)
+        return 0
+    if a.format == "vrma":
+        if not a.output:
+            print("--output is required for binary vrma format", file=sys.stderr)
+            return 2
+        blob = vrma.export_vrma_bytes(clip, name=getattr(a, "name", "SliceMotion"))
         with open(a.output, "wb") as f:
             f.write(blob)
         print(f"wrote {a.output} ({len(blob)} bytes, {clip['n_frames']} frames)",
@@ -2059,7 +2069,7 @@ def main(argv=None) -> int:
     a3.add_argument("--model", choices=sorted(BODY_MODELS), default=None)
     a3.add_argument("--robust", action="store_true",
                     help="robust estimation profile")
-    a3.add_argument("--format", choices=("glb", "gltf", "bvh"), default="glb",
+    a3.add_argument("--format", choices=("glb", "gltf", "bvh", "vrma"), default="glb",
                     help="output format (default glb)")
     a3.add_argument("--fps", type=float, default=24.0,
                     help="playback frame rate (default 24)")

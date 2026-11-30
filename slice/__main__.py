@@ -106,7 +106,7 @@ from . import (ascii, bvh, coco, gltf, heatmap, paf, svg)
 from . import (evid)
 from . import (imgqual)
 from . import (human)
-from . import (anim3d, depth, mesh, scene3d, smpl, unity)
+from . import (anim3d, depth, mesh, scene3d, smpl, unity, vrm)
 
 
 def _cmd_analyze(a) -> int:
@@ -926,6 +926,40 @@ def _cmd_mesh(a) -> int:
         print(f"wrote {a.output}", file=sys.stderr)
     else:
         print(text, end="")
+    return 0
+
+
+def _cmd_vrm(a) -> int:
+    """Export a VRM 1.0 (VRMC_vrm) humanoid avatar (.vrm) from an image."""
+    est = (pipeline.ROBUST_ESTIMATOR if a.robust
+           else pipeline.ESTIMATOR)
+    try:
+        with open(a.image, "rb") as f:
+            bmp = bitmap.decode(f.read())
+    except (bitmap.UnsupportedFormat, OSError) as e:
+        print(f"cannot load {a.image}: {e}", file=sys.stderr)
+        return 2
+    skel = est.estimate(bmp, a.model or "adult")
+    if not skel.joints:
+        print("no person detected", file=sys.stderr)
+        return 1
+    d_res = depth.estimate(skel, model=a.model)
+    fit_res = smpl.fit(skel, depth_result=d_res, model=a.model)
+    blob = vrm.export_vrm_from_image(
+        bmp,
+        skel,
+        fit_res,
+        depth_result=d_res,
+        name=a.name,
+        author=a.author,
+        bake_texture=not a.no_texture,
+        texture_size=a.texture_size,
+        include_morph_targets=not a.no_morph_targets,
+        rest_pose=not a.posed,
+    )
+    with open(a.output, "wb") as f:
+        f.write(blob)
+    print(f"wrote {a.output} ({len(blob)} bytes)", file=sys.stderr)
     return 0
 
 
@@ -1994,6 +2028,29 @@ def main(argv=None) -> int:
     ms.add_argument("-o", "--output",
                     help="write mesh file (defaults to stdout for gltf/obj)")
     ms.set_defaults(fn=_cmd_mesh)
+
+    vr = sub.add_parser(
+        "vrm",
+        help="export VRM 1.0 (VRMC_vrm) humanoid avatar (.vrm) with photo UV texture and Shape Keys")
+    vr.add_argument("image")
+    vr.add_argument("--model", choices=sorted(BODY_MODELS), default=None)
+    vr.add_argument("--robust", action="store_true",
+                    help="robust estimation profile")
+    vr.add_argument("--name", default="SliceAvatar",
+                    help="VRM avatar title (default SliceAvatar)")
+    vr.add_argument("--author", default="Slice",
+                    help="VRM author metadata (default Slice)")
+    vr.add_argument("--no-texture", action="store_true",
+                    help="skip photo UV texture baking")
+    vr.add_argument("--texture-size", type=int, default=256,
+                    help="baked UV texture resolution in pixels (default 256)")
+    vr.add_argument("--no-morph-targets", action="store_true",
+                    help="omit SMPL-beta morph targets")
+    vr.add_argument("--posed", action="store_true",
+                    help="keep fitted pose instead of VRM 1.0 rest T-pose")
+    vr.add_argument("-o", "--output", required=True,
+                    help="output .vrm file path")
+    vr.set_defaults(fn=_cmd_vrm)
 
     a3 = sub.add_parser(
         "anim3d",

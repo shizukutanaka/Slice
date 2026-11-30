@@ -452,8 +452,10 @@ class Handler(BaseHTTPRequestHandler):
         if parsed is None:
             return
         skels, fps, smooth = parsed
+        lock_feet = bool(qs.get("lock_feet"))
         clip = anim3d.fit_sequence(
-            skels, fps=fps, smooth_window=smooth, model=model
+            skels, fps=fps, smooth_window=smooth, model=model,
+            lock_feet=lock_feet,
         )
         if fmt == "json":
             rest_mesh = mesh.build_mesh(clip["betas"])
@@ -480,6 +482,7 @@ class Handler(BaseHTTPRequestHandler):
                 "faces": [list(f) for f in rest_mesh["faces"]],
                 "smpl_joints": list(smpl.SMPL_JOINTS),
                 "smpl_parents": list(smpl.SMPL_PARENTS),
+                "foot_lock": clip.get("foot_lock"),
                 "frames": frames_out,
             }
             return self._json(payload, meter_key=meter_key)
@@ -549,6 +552,70 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "invalid top_k or min_separation parameter")
         if not 1 <= top_k <= 16 or min_sep < 0:
             return self._error(400, "top_k must be 1..16 and min_separation >= 0")
+
+        est = (pipeline.ROBUST_ESTIMATOR if qs.get("robust")
+               else pipeline.ESTIMATOR)
+        fn = est.estimate_split if qs.get("split_touching") else est.estimate_multi
+
+        if raw.lstrip().startswith(b"{"):
+            if fmt == "obj":
+                return self._error(400, "obj format is only supported for single-frame scene3d")
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception as e:  # noqa: BLE001
+                return self._error(400, f"expected JSON frame sequence: {e}")
+            if not isinstance(body, dict) or not isinstance(body.get("frames"), list):
+                return self._error(400, "JSON body must contain a 'frames' list")
+            frames_b64 = body["frames"]
+            if not frames_b64 or len(frames_b64) > 120:
+                return self._error(400, "frames must contain between 1 and 120 images")
+            try:
+                fps = float(body.get("fps") or (qs.get("fps") or [24.0])[0])
+                smooth = int(body.get("smooth") or (qs.get("smooth") or [3])[0])
+            except (TypeError, ValueError):
+                return self._error(400, "invalid fps or smooth parameter")
+            if fps <= 0:
+                return self._error(400, "fps must be positive")
+            frame_skels = []
+            for idx, item in enumerate(frames_b64):
+                if not isinstance(item, str):
+                    return self._error(400, f"frame {idx} must be a base64 string")
+                b64_part = item.split(",", 1)[1] if item.startswith("data:") and "," in item else item
+                try:
+                    img_bytes = base64.b64decode(b64_part)
+                    bmp = bitmap.decode(img_bytes)
+                except bitmap.UnsupportedFormat as e:
+                    return self._error(415, f"frame {idx}: {e}")
+                except Exception as e:  # noqa: BLE001
+                    return self._error(422, f"frame {idx} decode failed: {e}")
+                frame_skels.append(fn(bmp, model or "adult", top_k=top_k))
+            lock_feet = not bool(qs.get("no_lock_feet"))
+            anim_scene = scene3d.reconstruct_animated_scene(
+                frame_skels,
+                fps=fps,
+                smooth_window=max(1, smooth),
+                model=model,
+                min_separation_m=min_sep,
+                lock_feet=lock_feet,
+            )
+            if anim_scene["person_count"] == 0:
+                return self._error(422, "no person detected in any frame")
+            if fmt == "json":
+                return self._json(anim_scene, meter_key=meter_key)
+            if fmt == "gltf":
+                text = scene3d.export_animated_scene_gltf(anim_scene)
+                return self._bytes(
+                    text.encode("utf-8"), "model/gltf+json; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="slice_scene_anim.gltf"'},
+                    meter_key=meter_key,
+                )
+            blob = scene3d.export_animated_scene_glb(anim_scene)
+            return self._bytes(
+                blob, "model/gltf-binary",
+                headers={"Content-Disposition": 'attachment; filename="slice_scene_anim.glb"'},
+                meter_key=meter_key,
+            )
+
         try:
             bmp = bitmap.decode(raw)
         except bitmap.UnsupportedFormat as e:
@@ -556,9 +623,6 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             return self._error(422, f"decode failed: {e}")
 
-        est = (pipeline.ROBUST_ESTIMATOR if qs.get("robust")
-               else pipeline.ESTIMATOR)
-        fn = est.estimate_split if qs.get("split_touching") else est.estimate_multi
         skels = fn(bmp, model or "adult", top_k=top_k)
         scene = scene3d.reconstruct_scene(
             skels, model=model, min_separation_m=min_sep

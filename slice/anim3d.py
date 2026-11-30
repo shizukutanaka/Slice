@@ -94,6 +94,146 @@ def euler_zxy_deg_to_rotmat(rz_deg: float, rx_deg: float, ry_deg: float) -> smpl
     return _mm(_mm(Rz, Rx), Ry)
 
 
+def _fk_for_clip(
+    betas: Sequence[float],
+    thetas: Sequence[float],
+    transl: Sequence[float],
+    template: Optional[dict] = None,
+) -> dict:
+    kw = {}
+    if template is not None:
+        if "j_template" in template:
+            kw["j_template"] = template["j_template"]
+        if "j_shapedirs" in template:
+            kw["j_shapedirs"] = template["j_shapedirs"]
+    return smpl.forward_kinematics(betas, thetas, transl, **kw)
+
+
+def lock_feet_and_ground(
+    clip: dict,
+    *,
+    ground_y: float = 0.0,
+    contact_height_m: float = 0.045,
+    stance_speed_mps: float = 0.65,
+    template: Optional[dict] = None,
+) -> dict:
+    """Apply ground-contact snapping and stance foot-locking to an anim3d clip.
+
+    Returns a new clip dict with adjusted per-frame root translations (`transl`)
+    and a `foot_lock` diagnostics summary (before/after floor penetration and
+    stance foot slide in meters).
+    """
+    frames_in = clip.get("frames") or []
+    if not frames_in:
+        return dict(clip)
+
+    betas = clip["betas"]
+    fps = max(1e-6, float(clip.get("fps") or 24.0))
+    dt = 1.0 / fps
+    j_names = list(smpl.SMPL_JOINTS)
+    l_idx = j_names.index("left_foot") if "left_foot" in j_names else 10
+    r_idx = j_names.index("right_foot") if "right_foot" in j_names else 11
+    la_idx = j_names.index("left_ankle") if "left_ankle" in j_names else 7
+    ra_idx = j_names.index("right_ankle") if "right_ankle" in j_names else 8
+    foot_all = (la_idx, ra_idx, l_idx, r_idx)
+
+    def _measure_feet(transl_list: Sequence[Sequence[float]]):
+        lefts, rights, min_ys = [], [], []
+        for fr, tr in zip(frames_in, transl_list):
+            fk = _fk_for_clip(betas, fr["thetas"], tr, template)
+            joints = fk["joints"]
+            lefts.append(joints[l_idx])
+            rights.append(joints[r_idx])
+            min_ys.append(min(joints[k][1] for k in foot_all))
+        return lefts, rights, min_ys
+
+    orig_transl = [list(map(float, fr["transl"])) for fr in frames_in]
+    l_pre, r_pre, min_y_pre = _measure_feet(orig_transl)
+
+    pen_before = max(0.0, max(float(ground_y) - y for y in min_y_pre))
+
+    # Step 1: snap lowest foot/ankle contact cleanly onto ground_y per frame.
+    adj_transl = [
+        [tr[0], tr[1] + (float(ground_y) - my), tr[2]]
+        for tr, my in zip(orig_transl, min_y_pre)
+    ]
+    l_mid, r_mid, _ = _measure_feet(adj_transl)
+
+    # Step 2: detect stance frames per foot (near ground + low horizontal speed).
+    n = len(frames_in)
+    stance_l = [False] * n
+    stance_r = [False] * n
+    for i in range(n):
+        near_l = (l_mid[i][1] - float(ground_y)) <= contact_height_m
+        near_r = (r_mid[i][1] - float(ground_y)) <= contact_height_m
+        if i == 0:
+            stance_l[i] = near_l
+            stance_r[i] = near_r
+        else:
+            vl = math.hypot(l_mid[i][0] - l_mid[i - 1][0], l_mid[i][2] - l_mid[i - 1][2]) / dt
+            vr = math.hypot(r_mid[i][0] - r_mid[i - 1][0], r_mid[i][2] - r_mid[i - 1][2]) / dt
+            stance_l[i] = near_l and vl <= stance_speed_mps
+            stance_r[i] = near_r and vr <= stance_speed_mps
+
+    def _mean_stance_slide(lefts, rights) -> float:
+        slides = []
+        for i in range(1, n):
+            if stance_l[i] and stance_l[i - 1]:
+                slides.append(math.hypot(lefts[i][0] - lefts[i - 1][0], lefts[i][2] - lefts[i - 1][2]))
+            if stance_r[i] and stance_r[i - 1]:
+                slides.append(math.hypot(rights[i][0] - rights[i - 1][0], rights[i][2] - rights[i - 1][2]))
+        return (sum(slides) / len(slides)) if slides else 0.0
+
+    slide_before = _mean_stance_slide(l_pre, r_pre)
+
+    # Step 3: eliminate horizontal slide on planted feet via cumulative root XZ compensation.
+    acc_dx = 0.0
+    acc_dz = 0.0
+    for i in range(1, n):
+        dxs: List[float] = []
+        dzs: List[float] = []
+        if stance_l[i] and stance_l[i - 1]:
+            dxs.append(l_mid[i][0] - l_mid[i - 1][0])
+            dzs.append(l_mid[i][2] - l_mid[i - 1][2])
+        if stance_r[i] and stance_r[i - 1]:
+            dxs.append(r_mid[i][0] - r_mid[i - 1][0])
+            dzs.append(r_mid[i][2] - r_mid[i - 1][2])
+        if dxs:
+            acc_dx -= sum(dxs) / len(dxs)
+            acc_dz -= sum(dzs) / len(dzs)
+        adj_transl[i][0] += acc_dx
+        adj_transl[i][2] += acc_dz
+
+    l_post, r_post, min_y_post = _measure_feet(adj_transl)
+    pen_after = max(0.0, max(float(ground_y) - y for y in min_y_post))
+    slide_after = _mean_stance_slide(l_post, r_post)
+
+    new_frames = []
+    for fr, tr in zip(frames_in, adj_transl):
+        nfr = dict(fr)
+        nfr["transl"] = [round(float(c), 5) for c in tr]
+        new_frames.append(nfr)
+
+    out = dict(clip)
+    out["frames"] = new_frames
+    if "first_fit" in out and new_frames:
+        ff = dict(out["first_fit"])
+        ff["transl"] = list(new_frames[0]["transl"])
+        out["first_fit"] = ff
+    out["foot_lock"] = {
+        "enabled": True,
+        "state": PREDICTED,
+        "ground_y_m": round(float(ground_y), 4),
+        "stance_frames_l": sum(1 for s in stance_l if s),
+        "stance_frames_r": sum(1 for s in stance_r if s),
+        "floor_penetration_before_m": round(pen_before, 5),
+        "floor_penetration_after_m": round(pen_after, 5),
+        "foot_slide_before_m": round(slide_before, 5),
+        "foot_slide_after_m": round(slide_after, 5),
+    }
+    return out
+
+
 def fit_sequence(
     skeletons: Sequence[Skeleton],
     *,
@@ -102,6 +242,8 @@ def fit_sequence(
     template: Optional[dict] = None,
     model: Optional[str] = None,
     iterations: int = 10,
+    lock_feet: bool = False,
+    ground_y: float = 0.0,
 ) -> dict:
     """Fit a temporally coherent SMPL-24 3D animation clip to a skeleton sequence."""
     if fps <= 0:
@@ -162,7 +304,7 @@ def fit_sequence(
         float(f["fit_error_m"]) for f in frames if f["fit_error_m"] is not None
     ) / max(1, n_frames)
 
-    return {
+    clip = {
         "schema": "slice.smpl.anim3d/1.0",
         "state": PREDICTED,
         "model_source": raw_fits[0].get("model_source", "slice_neutral_smpl24"),
@@ -183,6 +325,9 @@ def fit_sequence(
             "transl": frames[0]["transl"],
         },
     }
+    if lock_feet:
+        clip = lock_feet_and_ground(clip, ground_y=ground_y, template=template)
+    return clip
 
 
 def to_animated_gltf(

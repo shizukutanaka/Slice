@@ -45,7 +45,7 @@
 | 13 | スキーマv1.1（analysis拡張） | `pipeline.analyze`、`knowledge.SCHEMAS` | 済（関節 state は observed / predicted のみ） |
 | 14 | REST認証 | `serve(token=)`、[`tests.test_restauth`](../tests/test_restauth.py) | 済 |
 
-## Phase 3 — 3D人体（6/10 = 60%）
+## Phase 3 — 3D人体（9/10 = 90%）
 
 | # | 条件 | 確認 | 状態 |
 |---|---|---|---|
@@ -53,18 +53,18 @@
 | 2 | 骨ツリー/リグ定義 | `rig.py` | 済 |
 | 3 | 体格間リターゲット | `retarget.py` | 済 |
 | 4 | 標準形式エクスポート | `bvh.py`, `gltf.py`, `coco.py` | 済 |
-| 5 | SMPL対応表 | [関節マッピングと未対応関節](SMPL.md#関節マッピング) | 済（対応表のみ。実モデル接続は未検証） |
+| 5 | SMPL対応表 | [関節マッピングと未対応関節](SMPL.md#関節マッピング) | 済 |
 | 6 | IK solver | `ik.py` | 済 |
-| 7 | 真の深度推定（単眼3D） | 学習系 or 幾何推定 | 未 |
-| 8 | SMPL θ/β フィッティング | 形状+ポーズパラメータ | 未 |
-| 9 | メッシュ/スキニング出力 | 頂点重み付きメッシュ | 未 |
+| 7 | 真の深度推定（単眼3D） | `depth.py`（`DepthEstimator` ポート + 幾何短縮推定）、`tests/test_depth.py` | 済（幾何推定; 学習系はポート差し替え可） |
+| 8 | SMPL θ/β フィッティング | `smpl.py`（SMPL-24 FK + 10D β / 72D θ フィット）、`tests/test_smpl.py` | 済（中立モデル; 外部SMPLテンプレート読込対応） |
+| 9 | メッシュ/スキニング出力 | `mesh.py`（4ボーンLBSスキニング glTF 2.0 / OBJ）、`tests/test_mesh.py` | 済 |
 | 10 | Blender/Unity実連携 | [実ツールでの glTF・BVH 読み込み検証](SMPL.md#blender-での読み込み検証) | 一部（Blender 検証済み、Unity 未検証） |
 
 ## 総合スコアの計算
 
 ```
 完成度 = (達成条件数 / 全条件数) × 100
-       = 28/34 ≈ 82%
+       = 31/34 ≈ 91%
 ```
 
 Phase 3 が最重量級（真の3D化）であり、単純平均では
@@ -77,5 +77,8 @@ Phase 3 が最重量級（真の3D化）であり、単純平均では
    多様な背景・服装・姿勢の精度は未検証（AUDIT P0-4/P1-12）
 2. **複数人** — top-K前景成分を複数Skeleton化。接触分離は
    オプションの推定で、重なりのある人物の検出は保証しない
-3. **真の深度** — liftは擬似z。単眼深度推定器ポートが要
-4. **SMPLフィット** — 対応表はあるが最適化層が無い
+3. **学習系深度・公式SMPLアセット** — `DepthEstimator` ポートと
+   外部テンプレート読込口は実装済みだが、学習済み深度モデルや
+   ライセンス付き公式SMPL `.pkl` の実接続は未同梱
+4. **Unity 実連携** — Blender での glTF/BVH 読み込みは検証済みだが、
+   Unity Editor での読み込みは未検証

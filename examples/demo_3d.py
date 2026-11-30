@@ -21,7 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from slice import bvh, evaluate, gltf, lift, pose, retarget, rig
+from slice import bvh, depth, evaluate, gltf, lift, mesh, pose, retarget, rig, smpl
 from slice.skeleton import Joint, Skeleton
 
 
@@ -72,8 +72,22 @@ def run(out_dir: str = "demo_3d_out") -> dict:
         json.dump(gltf.to_gltf(ret), f, indent=2)
     print(f"[5] export: {bvh_path}, {gltf_path}")
     print(f"BVH provenance: {bvh_report_path} (glTF uses node extras)")
+
+    d_res = depth.estimate(skel)
+    smpl_res = smpl.fit(skel, depth_result=d_res)
+    skinned_gltf_path = os.path.join(out_dir, "figure_skinned.gltf")
+    with open(skinned_gltf_path, "w", encoding="utf-8") as f:
+        f.write(mesh.export_skinned_gltf(smpl_res))
+    obj_path = os.path.join(out_dir, "figure_skinned.obj")
+    with open(obj_path, "w", encoding="utf-8") as f:
+        f.write(mesh.export_obj(smpl_res))
+    print(f"[6] depth + smpl + mesh: spread={d_res['depth_spread_m']}m, "
+          f"smpl_err={smpl_res['fit_error_m']}m -> "
+          f"{skinned_gltf_path}, {obj_path}")
     return {"bvh": bvh_path, "gltf": gltf_path,
             "bvh_report": bvh_report_path,
+            "skinned_gltf": skinned_gltf_path,
+            "obj": obj_path,
             "joints": len(ret.joints), "bones": len(rig.build(ret))}
 
 

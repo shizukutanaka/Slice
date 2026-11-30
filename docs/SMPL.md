@@ -91,16 +91,21 @@ python3 -m unittest tests.test_demo3d -v
 Blender が見つからない場合はインポートテスト 2 件をスキップする。
 Unity での読み込みは未検証。
 
-## SMPL化に必要な残作業
+## SMPL化の実装状況
 
-1. **β（形状）推定** — 現在の`body_model`(adult/child)は粗い
-   プライア。SMPLの10次元βに相当する連続形状が必要
-2. **θ（ポーズ）推定** — 骨方向→axis-angleへの変換層
-   （`rig`の出力がその前段）
-3. **グローバル回転** — `axis`/`horizon`の推定を
-   カメラ外部パラメータとして利用可能
-4. **SMPLメッシュの頂点写像** — 6890頂点はリポジトリに
-   持てないため、外部アセット参照の設計が要
+1. **単眼3D深度推定（`slice/depth.py`）** — `DepthEstimator` ポートと
+   Taylor (2000) の幾何短縮（foreshortening）に基づく `GeometricDepthEstimator` を実装済み。
+   すべての `z` に `z_state: "predicted"`・`z_basis`・`z_uncertainty_px`・`sign_ambiguous` を付与する。
+2. **β（形状）・θ（ポーズ）フィッティング（`slice/smpl.py`）** — SMPL-24 運動学木、
+   Rodrigues 順運動学、10次元 β 形状基底、および解析的初期化＋減衰座標降下による
+   72次元 θ（`global_orient` + `body_pose`）最適化を実装済み。
+   外部 SMPL テンプレート JSON は `smpl.load_template()` / `--template` で差し替え可能。
+3. **スキニング済みメッシュ出力（`slice/mesh.py`）** — 4ボーン LBS 重み
+   （`JOINTS_0` / `WEIGHTS_0`）と `inverseBindMatrices` を持つ自己完結 glTF 2.0 と
+   ポーズ済み Wavefront OBJ を出力可能。外部6890頂点SMPLメッシュ JSON は
+   `mesh.load_mesh_template()` / `--mesh-template` で読み込み可能。
+4. **CLI** — `python3 -m slice depth <img.png>` / `python3 -m slice smpl <img.png>` /
+   `python3 -m slice mesh <img.png> -o body.gltf` で単体実行できる。
 
 ## 正直さ契約の継承
 

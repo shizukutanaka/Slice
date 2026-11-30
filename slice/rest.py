@@ -7,6 +7,8 @@
     POST /depth[?model=..&robust=1]  raw image body -> monocular 3D depth JSON
     POST /smpl[?model=..&robust=1]   raw image body -> SMPL-24 theta/beta JSON
     POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1] -> 3D mesh
+    POST /anim3d[?format=glb|gltf|bvh|json&fps=24&smooth=3] -> 3D animation
+    POST /unity[?fps=24&model=..&robust=1] -> Unity Humanoid package (.zip)
     GET  /knowledge            list stored knowledge ids
     GET  /knowledge/<id>       one stored document
     GET  /overlay/<id>         PNG overlay (requires ?save=1 at analyze)
@@ -15,18 +17,22 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
+import io
 import ipaddress
 import json
 import os
 import re
+import tempfile
 import time
+import zipfile
 from typing import Optional
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-from . import (__version__, bitmap, depth, knowledge, mesh, pipeline, plans,
-               render, selfcheck, smpl)
+from . import (__version__, anim3d, bitmap, depth, knowledge, mesh, pipeline,
+               plans, render, selfcheck, smpl, unity)
 
 _VIEWER = os.path.join(os.path.dirname(__file__), "viewer.html")
 
@@ -238,7 +244,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._loopback_boundary() or not self._require_auth():
             return
         url = urlparse(self.path)
-        if url.path not in ("/analyze", "/audit", "/depth", "/smpl", "/mesh"):
+        if url.path not in ("/analyze", "/audit", "/depth", "/smpl", "/mesh",
+                            "/anim3d", "/unity"):
             return self._error(404, "not found")
         meter_key = (self._api_key()
                      if self.metering is not None else None)
@@ -265,6 +272,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._smpl(raw, qs, model, meter_key)
         if url.path == "/mesh":
             return self._mesh(raw, qs, model, meter_key)
+        if url.path == "/anim3d":
+            return self._anim3d(raw, qs, model, meter_key)
+        if url.path == "/unity":
+            return self._unity(raw, qs, model, meter_key)
         if qs.get("multi"):
             return self._analyze_multi(raw, qs, model, meter_key)
         try:
@@ -374,6 +385,152 @@ class Handler(BaseHTTPRequestHandler):
         return self._bytes(
             text.encode("utf-8"), "model/gltf+json; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="slice_body.gltf"'},
+            meter_key=meter_key,
+        )
+
+    def _decode_frame_sequence(self, raw, qs, model):
+        """Parse JSON `{"frames": ["<base64>", ...], "fps": 24, "smooth": 3}`."""
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception as e:  # noqa: BLE001
+            self._error(400, f"expected JSON frame sequence: {e}")
+            return None
+        if not isinstance(body, dict) or not isinstance(body.get("frames"), list):
+            self._error(400, "JSON body must contain a 'frames' list")
+            return None
+        frames_b64 = body["frames"]
+        if not frames_b64 or len(frames_b64) > 120:
+            self._error(400, "frames must contain between 1 and 120 images")
+            return None
+        try:
+            fps = float(body.get("fps") or (qs.get("fps") or [24.0])[0])
+            smooth = int(body.get("smooth") or (qs.get("smooth") or [3])[0])
+        except (TypeError, ValueError):
+            self._error(400, "invalid fps or smooth parameter")
+            return None
+        if fps <= 0:
+            self._error(400, "fps must be positive")
+            return None
+
+        est = (pipeline.ROBUST_ESTIMATOR if qs.get("robust")
+               else pipeline.ESTIMATOR)
+        skels = []
+        for idx, item in enumerate(frames_b64):
+            if not isinstance(item, str):
+                self._error(400, f"frame {idx} must be a base64 string")
+                return None
+            b64_part = item.split(",", 1)[1] if item.startswith("data:") and "," in item else item
+            try:
+                img_bytes = base64.b64decode(b64_part)
+            except Exception as e:  # noqa: BLE001
+                self._error(400, f"frame {idx} invalid base64: {e}")
+                return None
+            try:
+                bmp = bitmap.decode(img_bytes)
+            except bitmap.UnsupportedFormat as e:
+                self._error(415, f"frame {idx}: {e}")
+                return None
+            except Exception as e:  # noqa: BLE001
+                self._error(422, f"frame {idx} decode failed: {e}")
+                return None
+            skel = est.estimate(bmp, model or "adult")
+            if skel.joints:
+                skels.append(skel)
+        if not skels:
+            self._error(422, "no person detected in any frame")
+            return None
+        return skels, fps, max(1, smooth)
+
+    def _anim3d(self, raw, qs, model, meter_key=None):
+        fmt = ((qs.get("format") or ["glb"])[0] or "glb").lower()
+        if fmt not in ("glb", "gltf", "bvh", "json"):
+            return self._error(400, f"unsupported anim3d format: {fmt}")
+        parsed = self._decode_frame_sequence(raw, qs, model)
+        if parsed is None:
+            return
+        skels, fps, smooth = parsed
+        clip = anim3d.fit_sequence(
+            skels, fps=fps, smooth_window=smooth, model=model
+        )
+        if fmt == "json":
+            rest_mesh = mesh.build_mesh(clip["betas"])
+            frames_out = []
+            for fr in clip["frames"]:
+                fk = smpl.forward_kinematics(
+                    clip["betas"], fr["thetas"], fr["transl"]
+                )
+                posed = mesh.skin_mesh(rest_mesh, fk)
+                frames_out.append({
+                    "frame": fr["frame"],
+                    "time_s": fr["time_s"],
+                    "fit_error_m": fr["fit_error_m"],
+                    "vertices": [[round(c, 4) for c in v] for v in posed["vertices"]],
+                    "joints_3d": [[round(c, 4) for c in p] for p in fk["joints"]],
+                })
+            payload = {
+                "schema": "slice.anim3d.preview/1.0",
+                "state": clip["state"],
+                "basis": clip["basis"],
+                "fps": clip["fps"],
+                "frame_count": len(frames_out),
+                "duration_s": round(max(0, len(frames_out) - 1) / max(1e-6, float(clip["fps"])), 4),
+                "faces": [list(f) for f in rest_mesh["faces"]],
+                "smpl_joints": list(smpl.SMPL_JOINTS),
+                "smpl_parents": list(smpl.SMPL_PARENTS),
+                "frames": frames_out,
+            }
+            return self._json(payload, meter_key=meter_key)
+        if fmt == "bvh":
+            text = anim3d.export_bvh_3d(clip)
+            return self._bytes(
+                text.encode("utf-8"), "text/plain; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="slice_motion_3d.bvh"'},
+                meter_key=meter_key,
+            )
+        if fmt == "gltf":
+            text = anim3d.export_animated_gltf(clip)
+            return self._bytes(
+                text.encode("utf-8"), "model/gltf+json; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="slice_motion.gltf"'},
+                meter_key=meter_key,
+            )
+        blob = anim3d.export_animated_glb(clip)
+        return self._bytes(
+            blob, "model/gltf-binary",
+            headers={"Content-Disposition": 'attachment; filename="slice_motion.glb"'},
+            meter_key=meter_key,
+        )
+
+    def _unity(self, raw, qs, model, meter_key=None):
+        """Export a Unity Humanoid package (.zip) from 1 image or JSON frame sequence."""
+        if raw.lstrip().startswith(b"{"):
+            parsed = self._decode_frame_sequence(raw, qs, model)
+            if parsed is None:
+                return
+            skels, fps, _ = parsed
+            payload = skels[0] if len(skels) == 1 else skels
+        else:
+            skel = self._estimate_skeleton(raw, qs, model)
+            if skel is None:
+                return
+            try:
+                fps = float((qs.get("fps") or [24.0])[0])
+            except ValueError:
+                return self._error(400, "invalid fps parameter")
+            payload = skel
+
+        buf = io.BytesIO()
+        with tempfile.TemporaryDirectory() as td:
+            unity.export_unity_package(payload, td, fps=fps, model=model)
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for root, _, files in os.walk(td):
+                    for fname in sorted(files):
+                        full = os.path.join(root, fname)
+                        rel = os.path.relpath(full, td)
+                        zf.write(full, arcname=rel)
+        return self._bytes(
+            buf.getvalue(), "application/zip",
+            headers={"Content-Disposition": 'attachment; filename="slice_unity_package.zip"'},
             meter_key=meter_key,
         )
 

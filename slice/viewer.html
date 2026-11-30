@@ -95,6 +95,7 @@
     <button id="dlGltf" class="btn-sec" disabled>glTF</button>
     <button id="dlObj" class="btn-sec" disabled>OBJ</button>
     <button id="dlTexPng" class="btn-sec" disabled>UV PNG</button>
+    <button id="dlVrm" class="btn-sec" disabled>VRM</button>
     <button id="dlUnity" class="btn-sec" disabled>Unity</button>
   </div>
   <button id="reset3d" class="btn-sec" hidden>3D 視点リセット</button>
@@ -170,6 +171,8 @@ document.getElementById('dlGltf').onclick = () => downloadMesh('gltf', 'slice_bo
 document.getElementById('dlObj').onclick = () => downloadMesh('obj', 'slice_body.obj');
 const dlTexPngBtn = document.getElementById('dlTexPng');
 if (dlTexPngBtn) dlTexPngBtn.onclick = downloadTexturePng;
+const dlVrmBtn = document.getElementById('dlVrm');
+if (dlVrmBtn) dlVrmBtn.onclick = downloadVrm;
 document.getElementById('dlUnity').onclick = downloadUnity;
 document.getElementById('dlAnimGlb').onclick = () => downloadAnim('glb', 'slice_motion.glb');
 document.getElementById('dlAnimBvh').onclick = () => downloadAnim('bvh', 'slice_motion_3d.bvh');
@@ -239,7 +242,7 @@ async function analyze(blob) {
   img.onload = () => { if (viewMode === '2d') draw(); };
   img.src = imgURL;
   render_side();
-  for (const id of ['save', 'mode2d', 'mode3d', 'dlGlb', 'dlGltf', 'dlObj', 'dlTexPng', 'dlUnity']) {
+  for (const id of ['save', 'mode2d', 'mode3d', 'dlGlb', 'dlGltf', 'dlObj', 'dlTexPng', 'dlVrm', 'dlUnity']) {
     const el = document.getElementById(id);
     if (el) el.disabled = false;
   }
@@ -456,6 +459,14 @@ async function downloadTexturePng() {
   const res = await fetch('/texture3d?format=png&size=256', { method: 'POST', body: lastBlob });
   if (!res.ok) return;
   triggerDownload(await res.blob(), 'slice_texture.png');
+}
+
+async function downloadVrm() {
+  if (!lastBlob) return;
+  const wantTex = useTex3dEl && useTex3dEl.checked ? 1 : 0;
+  const res = await fetch(`/vrm?texture=${wantTex}&morph_targets=1`, { method: 'POST', body: lastBlob });
+  if (!res.ok) return;
+  triggerDownload(await res.blob(), 'slice_avatar.vrm');
 }
 
 async function downloadAnim(fmt, filename) {

@@ -8,6 +8,7 @@
     POST /smpl[?model=..&robust=1]   raw image body -> SMPL-24 theta/beta JSON
     POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1&texture=1&morph_targets=1] -> 3D mesh
     POST /texture3d[?size=256&format=png|json&model=..&robust=1] -> baked UV photo texture
+    POST /vrm[?texture=1&texture_size=256&morph_targets=1&posed=0&name=..&model=..&robust=1] -> VRM 1.0 avatar (.vrm)
     POST /anim3d[?format=glb|gltf|bvh|json&fps=24&smooth=3] -> 3D animation
     POST /unity[?fps=24&model=..&robust=1] -> Unity Humanoid package (.zip)
     POST /scene3d[?format=glb|gltf|obj|json&top_k=5&split_touching=1] -> multi-person 3D scene
@@ -34,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from . import (__version__, anim3d, bitmap, depth, knowledge, mesh, pipeline,
-               plans, render, scene3d, selfcheck, smpl, texture3d, unity)
+               plans, render, scene3d, selfcheck, smpl, texture3d, unity, vrm)
 
 _VIEWER = os.path.join(os.path.dirname(__file__), "viewer.html")
 
@@ -247,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         if url.path not in ("/analyze", "/audit", "/depth", "/smpl", "/mesh",
-                            "/texture3d", "/anim3d", "/unity", "/scene3d"):
+                            "/texture3d", "/vrm", "/anim3d", "/unity", "/scene3d"):
             return self._error(404, "not found")
         meter_key = (self._api_key()
                      if self.metering is not None else None)
@@ -276,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._mesh(raw, qs, model, meter_key)
         if url.path == "/texture3d":
             return self._texture3d(raw, qs, model, meter_key)
+        if url.path == "/vrm":
+            return self._vrm(raw, qs, model, meter_key)
         if url.path == "/anim3d":
             return self._anim3d(raw, qs, model, meter_key)
         if url.path == "/unity":
@@ -479,6 +482,40 @@ class Handler(BaseHTTPRequestHandler):
         return self._bytes(
             tex["png_bytes"], "image/png",
             headers={"Content-Disposition": 'attachment; filename="slice_texture.png"'},
+            meter_key=meter_key,
+        )
+
+    def _vrm(self, raw, qs, model, meter_key=None):
+        try:
+            tex_size = int((qs.get("texture_size") or [256])[0])
+        except ValueError:
+            return self._error(400, "invalid texture_size")
+        bmp, skel = self._estimate_bmp_and_skeleton(raw, qs, model)
+        if skel is None:
+            return
+        d_res = depth.estimate(skel, model=model)
+        fit_res = smpl.fit(skel, depth_result=d_res, model=model)
+        bake_tex = (qs.get("texture") or ["1"])[0] not in ("0", "false", "False")
+        inc_morph = (qs.get("morph_targets") or ["1"])[0] not in ("0", "false", "False")
+        posed = (qs.get("posed") or ["0"])[0] in ("1", "true", "True")
+        name = (qs.get("name") or ["SliceAvatar"])[0] or "SliceAvatar"
+        try:
+            blob = vrm.export_vrm_from_image(
+                bmp,
+                skel,
+                fit_res,
+                depth_result=d_res,
+                name=name,
+                bake_texture=bake_tex,
+                texture_size=tex_size,
+                include_morph_targets=inc_morph,
+                rest_pose=not posed,
+            )
+        except ValueError as e:
+            return self._error(400, str(e))
+        return self._bytes(
+            blob, "model/gltf-binary",
+            headers={"Content-Disposition": 'attachment; filename="slice_avatar.vrm"'},
             meter_key=meter_key,
         )
 

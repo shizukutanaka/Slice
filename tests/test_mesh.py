@@ -150,6 +150,62 @@ class TestSkinnedMesh(unittest.TestCase):
         self.assertEqual(len(m["vertices"]), 3)
         self.assertAlmostEqual(sum(m["weights_0"][0]), 1.0, places=5)
 
+    def test_load_mesh_template_rejects_malformed_shapes(self):
+        def valid_payload():
+            return {
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                "faces": [[0, 1, 2]],
+                "joints_0": [[0, 0, 0, 0]] * 3,
+                "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 3,
+            }
+
+        def mutated(name, key, value):
+            payload = valid_payload()
+            if value is _MISSING:
+                del payload[key]
+            else:
+                payload[key] = value
+            return (name, payload)
+
+        _MISSING = object()
+        cases = [
+            ("root_not_object", []),
+            mutated("missing_vertices", "vertices", _MISSING),
+            mutated("vertices_not_list", "vertices", {}),
+            mutated("scalar_vertex", "vertices", [0.0]),
+            mutated("short_vertex", "vertices", [[0.0, 0.0]]),
+            mutated("nonfinite_vertex", "vertices", [[float("nan"), 0.0, 0.0]]),
+            mutated("bool_vertex", "vertices", [[True, 0.0, 0.0]]),
+            mutated("scalar_face", "faces", [0]),
+            mutated("short_face", "faces", [[0, 1]]),
+            mutated("fractional_face", "faces", [[0, 1.5, 2]]),
+            mutated("bool_face", "faces", [[0, 1, True]]),
+            mutated("scalar_joint_row", "joints_0", [0]),
+            mutated("short_joint_row", "joints_0", [[0, 0, 0]]),
+            mutated("fractional_joint", "joints_0", [[0, 0, 0, 0.5]] * 3),
+            mutated("scalar_weight_row", "weights_0", [0.0]),
+            mutated("short_weight_row", "weights_0", [[1.0, 0.0, 0.0]]),
+            mutated("nonfinite_weight", "weights_0", [[float("inf"), 0.0, 0.0, 0.0]] * 3),
+        ]
+
+        payload = valid_payload()
+        payload["normals"] = 0.0
+        cases.append(("normals_not_list", payload))
+        payload = valid_payload()
+        payload["normals"] = [[0.0, 0.0]]
+        cases.append(("short_normal", payload))
+        payload = valid_payload()
+        payload["normals"] = [[0.0, 0.0, float("nan")]]
+        cases.append(("nonfinite_normal", payload))
+
+        for name, payload in cases:
+            with self.subTest(name=name):
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                    json.dump(payload, f)
+                    path = f.name
+                with self.assertRaises(ValueError):
+                    mesh.load_mesh_template(path)
+
 
 if __name__ == "__main__":
     unittest.main()

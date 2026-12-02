@@ -422,23 +422,47 @@ def align_vectors(v_from: Vec3, v_to: Vec3) -> Mat3:
 # Template & Forward Kinematics
 # ---------------------------------------------------------------------------
 
+def _is_finite_number(value: object) -> bool:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _json_vec3(value: object, label: str) -> Vec3:
+    if not isinstance(value, list) or len(value) != 3:
+        raise ValueError(f"{label} must be a 3-element list of finite numbers")
+    if any(not _is_finite_number(c) for c in value):
+        raise ValueError(f"{label} must contain only finite numbers")
+    return (float(value[0]), float(value[1]), float(value[2]))
+
+
 def load_template(path: str) -> dict:
     """Load an external SMPL joint template JSON (`j_template` 24x3,
     optional `j_shapedirs` Kx24x3) to substitute for the neutral default."""
     with open(path, encoding="utf-8") as f:
         raw = json.load(f)
+    if not isinstance(raw, dict):
+        raise ValueError("template root must be a JSON object")
     jt = raw.get("j_template")
     if not isinstance(jt, list) or len(jt) != NUM_JOINTS:
         raise ValueError(f"j_template must have {NUM_JOINTS} 3D points")
-    j_template = tuple((float(p[0]), float(p[1]), float(p[2])) for p in jt)
+    j_template = tuple(_json_vec3(p, f"j_template[{i}]") for i, p in enumerate(jt))
     sd = raw.get("j_shapedirs")
     if sd is not None:
         if not isinstance(sd, list) or not sd:
             raise ValueError("j_shapedirs must be a non-empty list")
-        j_shapedirs = tuple(
-            tuple((float(p[0]), float(p[1]), float(p[2])) for p in basis)
-            for basis in sd
-        )
+        bases = []
+        for k, basis in enumerate(sd):
+            if not isinstance(basis, list) or len(basis) != NUM_JOINTS:
+                raise ValueError(f"j_shapedirs[{k}] must have {NUM_JOINTS} 3D points")
+            bases.append(tuple(
+                _json_vec3(p, f"j_shapedirs[{k}][{i}]")
+                for i, p in enumerate(basis)
+            ))
+        j_shapedirs = tuple(bases)
     else:
         j_shapedirs = J_SHAPEDIRS
     return {

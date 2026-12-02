@@ -362,28 +362,89 @@ def build_mesh(
     }
 
 
+def _is_finite_number(value: object) -> bool:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _json_float_tuple(value: object, count: int, label: str) -> tuple:
+    if not isinstance(value, list) or len(value) != count:
+        raise ValueError(f"{label} must be a {count}-element list of finite numbers")
+    if any(not _is_finite_number(c) for c in value):
+        raise ValueError(f"{label} must contain only finite numbers")
+    return tuple(float(c) for c in value)
+
+
+def _json_int_tuple(value: object, count: int, label: str) -> tuple:
+    if not isinstance(value, list) or len(value) != count:
+        raise ValueError(f"{label} must be a {count}-element list of finite numbers")
+    if any(not _is_finite_number(c) for c in value):
+        raise ValueError(f"{label} must contain only finite numbers")
+    if any(
+        not isinstance(c, int) and not (isinstance(c, float) and c.is_integer())
+        for c in value
+    ):
+        raise ValueError(f"{label} must contain only integer values")
+    return tuple(int(c) for c in value)
+
+
+def _required_list(raw: dict, key: str) -> list:
+    if key not in raw:
+        raise ValueError(f"missing required key '{key}'")
+    value = raw[key]
+    if not isinstance(value, list):
+        raise ValueError(f"'{key}' must be a list")
+    return value
+
+
 def load_mesh_template(path: str) -> dict:
     """Load an external SMPL skinned mesh JSON (`vertices`, `faces`,
     `joints_0`, `weights_0`, optional `normals`)."""
     with open(path, encoding="utf-8") as f:
         raw = json.load(f)
-    verts = [(float(v[0]), float(v[1]), float(v[2])) for v in raw["vertices"]]
-    faces = [(int(f_[0]), int(f_[1]), int(f_[2])) for f_ in raw["faces"]]
-    j0 = [(int(j[0]), int(j[1]), int(j[2]), int(j[3])) for j in raw["joints_0"]]
+    if not isinstance(raw, dict):
+        raise ValueError("mesh template root must be a JSON object")
+    vertex_rows = _required_list(raw, "vertices")
+    face_rows = _required_list(raw, "faces")
+    joint_rows = _required_list(raw, "joints_0")
+    weight_rows = _required_list(raw, "weights_0")
+
+    verts = [
+        _json_float_tuple(v, 3, f"vertices[{i}]")
+        for i, v in enumerate(vertex_rows)
+    ]
+    faces = [
+        _json_int_tuple(f_, 3, f"faces[{i}]")
+        for i, f_ in enumerate(face_rows)
+    ]
+    j0 = [
+        _json_int_tuple(j, 4, f"joints_0[{i}]")
+        for i, j in enumerate(joint_rows)
+    ]
     w0 = []
-    for w in raw["weights_0"]:
-        s = float(w[0]) + float(w[1]) + float(w[2]) + float(w[3])
+    for i, w in enumerate(weight_rows):
+        weights = _json_float_tuple(w, 4, f"weights_0[{i}]")
+        s = sum(weights)
         if s <= 0:
             w0.append((1.0, 0.0, 0.0, 0.0))
         else:
-            w0.append((float(w[0]) / s, float(w[1]) / s, float(w[2]) / s, float(w[3]) / s))
+            w0.append(tuple(c / s for c in weights))
     if len(j0) != len(verts) or len(w0) != len(verts):
         raise ValueError("joints_0 and weights_0 must match vertices length")
-    normals = (
-        [(float(n[0]), float(n[1]), float(n[2])) for n in raw["normals"]]
-        if "normals" in raw
-        else _compute_normals(verts, faces)
-    )
+    if "normals" in raw:
+        normal_rows = raw["normals"]
+        if not isinstance(normal_rows, list):
+            raise ValueError("'normals' must be a list")
+        normals = [
+            _json_float_tuple(n, 3, f"normals[{i}]")
+            for i, n in enumerate(normal_rows)
+        ]
+    else:
+        normals = _compute_normals(verts, faces)
     return {
         "vertices": verts,
         "normals": normals,

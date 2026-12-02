@@ -144,6 +144,45 @@ class TestSMPLFitting(unittest.TestCase):
         self.assertEqual(tpl["name"], "custom_test_smpl")
         self.assertEqual(len(tpl["j_template"]), 24)
 
+    def test_load_template_rejects_malformed_shapes(self):
+        valid_points = [list(p) for p in smpl.J_TEMPLATE]
+        valid_basis = [[0.0, 0.0, 0.0] for _ in range(24)]
+        cases = [
+            ("root_not_object", []),
+            ("short_template", {"j_template": valid_points[:-1]}),
+            ("scalar_point", {"j_template": [0.0] + valid_points[1:]}),
+            ("short_point", {"j_template": [[0.0, 0.0]] + valid_points[1:]}),
+            ("nonfinite_point", {"j_template": [[float("nan"), 0.0, 0.0]] + valid_points[1:]}),
+            ("bool_point", {"j_template": [[True, 0.0, 0.0]] + valid_points[1:]}),
+            ("scalar_shapedirs_basis", {"j_template": valid_points, "j_shapedirs": [0.0]}),
+            (
+                "short_shapedirs_basis",
+                {"j_template": valid_points, "j_shapedirs": [valid_basis[:-1]]},
+            ),
+            (
+                "scalar_shapedirs_point",
+                {"j_template": valid_points, "j_shapedirs": [[0.0] + valid_basis[1:]]},
+            ),
+            (
+                "short_shapedirs_point",
+                {"j_template": valid_points, "j_shapedirs": [[[0.0, 0.0]] + valid_basis[1:]]},
+            ),
+            (
+                "nonfinite_shapedirs_point",
+                {
+                    "j_template": valid_points,
+                    "j_shapedirs": [[[float("inf"), 0.0, 0.0]] + valid_basis[1:]],
+                },
+            ),
+        ]
+        for name, payload in cases:
+            with self.subTest(name=name):
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                    json.dump(payload, f)
+                    path = f.name
+                with self.assertRaises(ValueError):
+                    smpl.load_template(path)
+
 
 if __name__ == "__main__":
     unittest.main()

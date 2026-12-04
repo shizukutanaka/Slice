@@ -392,6 +392,40 @@ def _json_int_tuple(value: object, count: int, label: str) -> tuple:
     return tuple(int(c) for c in value)
 
 
+def _json_float_list(value: object, label: str) -> list:
+    if not isinstance(value, list):
+        raise ValueError(f"'{label}' must be a list of finite numbers")
+    if any(not _is_finite_number(c) for c in value):
+        raise ValueError(f"'{label}' must contain only finite numbers")
+    return [float(c) for c in value]
+
+
+def _json_part_faces(value: object, face_count: int) -> Dict[str, List[int]]:
+    if not isinstance(value, dict):
+        raise ValueError("'part_faces' must be an object")
+    normalized = {}
+    for part, face_indices in value.items():
+        if not isinstance(part, str):
+            raise ValueError("'part_faces' keys must be strings")
+        label = f"part_faces[{part}]"
+        if not isinstance(face_indices, list):
+            raise ValueError(f"'{label}' must be a list")
+        normalized_indices = []
+        for i, index in enumerate(face_indices):
+            item_label = f"{label}[{i}]"
+            if not _is_finite_number(index) or (
+                not isinstance(index, int)
+                and not (isinstance(index, float) and index.is_integer())
+            ):
+                raise ValueError(f"'{item_label}' must be an integer face index")
+            idx = int(index)
+            if idx < 0 or idx >= face_count:
+                raise ValueError(f"'{item_label}' must satisfy 0 <= index < len(faces)")
+            normalized_indices.append(idx)
+        normalized[part] = normalized_indices
+    return normalized
+
+
 def _required_list(raw: dict, key: str) -> list:
     if key not in raw:
         raise ValueError(f"missing required key '{key}'")
@@ -443,16 +477,26 @@ def load_mesh_template(path: str) -> dict:
             _json_float_tuple(n, 3, f"normals[{i}]")
             for i, n in enumerate(normal_rows)
         ]
+        if len(normals) != len(verts):
+            raise ValueError("'normals' length must match vertices length")
     else:
         normals = _compute_normals(verts, faces)
+    if "betas" in raw:
+        betas = _json_float_list(raw["betas"], "betas")
+    else:
+        betas = [0.0] * smpl.NUM_BETAS
+    if "part_faces" in raw:
+        part_faces = _json_part_faces(raw["part_faces"], len(faces))
+    else:
+        part_faces = {"body": list(range(len(faces)))}
     return {
         "vertices": verts,
         "normals": normals,
         "faces": faces,
         "joints_0": j0,
         "weights_0": w0,
-        "part_faces": raw.get("part_faces", {"body": list(range(len(faces)))}),
-        "betas": raw.get("betas", [0.0] * smpl.NUM_BETAS),
+        "part_faces": part_faces,
+        "betas": betas,
         "state": PREDICTED,
         "basis": f"external SMPL mesh template ({raw.get('name', path)})",
     }

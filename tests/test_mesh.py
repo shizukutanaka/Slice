@@ -206,6 +206,70 @@ class TestSkinnedMesh(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mesh.load_mesh_template(path)
 
+    def test_load_mesh_template_rejects_malformed_tail_fields(self):
+        def valid_payload():
+            return {
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                "faces": [[0, 1, 2]],
+                "joints_0": [[0, 0, 0, 0]] * 3,
+                "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 3,
+            }
+
+        def mutated(key, value):
+            payload = valid_payload()
+            payload[key] = value
+            return payload
+
+        cases = [
+            ("betas_string", mutated("betas", "bad"), "betas"),
+            ("betas_non_list", mutated("betas", {"0": 1.0}), "betas"),
+            ("betas_string_element", mutated("betas", ["bad"]), "betas"),
+            ("betas_bool_element", mutated("betas", [True]), "betas"),
+            ("betas_nan", mutated("betas", [float("nan")]), "betas"),
+            ("betas_infinite", mutated("betas", [float("inf")]), "betas"),
+            ("part_faces_non_dict", mutated("part_faces", [[0]]), "part_faces"),
+            ("part_faces_value_string", mutated("part_faces", {"body": "0"}), "part_faces"),
+            ("part_faces_index_out_of_range", mutated("part_faces", {"body": [1]}), "part_faces"),
+            ("part_faces_negative_index", mutated("part_faces", {"body": [-1]}), "part_faces"),
+            ("part_faces_fractional_index", mutated("part_faces", {"body": [0.5]}), "part_faces"),
+            ("part_faces_bool_index", mutated("part_faces", {"body": [True]}), "part_faces"),
+        ]
+        payload = valid_payload()
+        payload["normals"] = [[0.0, 0.0, 1.0]] * 2
+        cases.append(("normals_length_mismatch", payload, "normals"))
+
+        for name, payload, field in cases:
+            with self.subTest(name=name):
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                    json.dump(payload, f)
+                    path = f.name
+                with self.assertRaises(ValueError) as cm:
+                    mesh.load_mesh_template(path)
+                self.assertIn(field, str(cm.exception))
+
+    def test_load_mesh_template_normalizes_betas_and_part_faces(self):
+        payload = {
+            "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+            "faces": [[0, 1, 2]],
+            "joints_0": [[0, 0, 0, 0]] * 3,
+            "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 3,
+            "betas": [1, -0.25, 2.5],
+            "part_faces": {"body": [0], "integral_float": [0.0], "empty": []},
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(payload, f)
+            path = f.name
+        m = mesh.load_mesh_template(path)
+
+        self.assertEqual(m["betas"], [1.0, -0.25, 2.5])
+        self.assertTrue(all(type(b) is float for b in m["betas"]))
+        self.assertEqual(m["part_faces"], {"body": [0], "integral_float": [0], "empty": []})
+        self.assertTrue(all(
+            type(index) is int
+            for indices in m["part_faces"].values()
+            for index in indices
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

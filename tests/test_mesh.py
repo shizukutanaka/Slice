@@ -247,6 +247,36 @@ class TestSkinnedMesh(unittest.TestCase):
                     mesh.load_mesh_template(path)
                 self.assertIn(field, str(cm.exception))
 
+    def test_load_mesh_template_rejects_out_of_range_indices(self):
+        def valid_payload():
+            return {
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                "faces": [[0, 1, 2]],
+                "joints_0": [[0, 0, 0, 0]] * 3,
+                "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 3,
+            }
+
+        def mutated(key, value):
+            payload = valid_payload()
+            payload[key] = value
+            return payload
+
+        cases = [
+            ("faces_index_out_of_range", mutated("faces", [[0, 1, 999]]), "faces[0][2]"),
+            ("faces_negative_index", mutated("faces", [[0, 1, -1]]), "faces[0][2]"),
+            ("joints_0_index_out_of_range", mutated("joints_0", [[24, 0, 0, 0]] * 3), "joints_0[0][0]"),
+            ("joints_0_negative_index", mutated("joints_0", [[-1, 0, 0, 0]] * 3), "joints_0[0][0]"),
+        ]
+
+        for name, payload, position in cases:
+            with self.subTest(name=name):
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                    json.dump(payload, f)
+                    path = f.name
+                with self.assertRaises(ValueError) as cm:
+                    mesh.load_mesh_template(path)
+                self.assertIn(position, str(cm.exception))
+
     def test_load_mesh_template_normalizes_betas_and_part_faces(self):
         payload = {
             "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],

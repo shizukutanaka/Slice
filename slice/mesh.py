@@ -469,6 +469,18 @@ def load_mesh_template(path: str) -> dict:
             w0.append(tuple(c / s for c in weights))
     if len(j0) != len(verts) or len(w0) != len(verts):
         raise ValueError("joints_0 and weights_0 must match vertices length")
+    for face_i, face in enumerate(faces):
+        for corner_i, index in enumerate(face):
+            if index < 0 or index >= len(verts):
+                raise ValueError(
+                    f"'faces[{face_i}][{corner_i}]' must satisfy 0 <= index < len(vertices)"
+                )
+    for vertex_i, joints in enumerate(j0):
+        for slot_i, index in enumerate(joints):
+            if index < 0 or index >= smpl.NUM_JOINTS:
+                raise ValueError(
+                    f"'joints_0[{vertex_i}][{slot_i}]' must satisfy 0 <= index < smpl.NUM_JOINTS"
+                )
     if "normals" in raw:
         normal_rows = raw["normals"]
         if not isinstance(normal_rows, list):

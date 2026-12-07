@@ -87,6 +87,28 @@ class TestRest3D(unittest.TestCase):
         self.assertEqual(len(doc["joints_3d"]), 24)
         self.assertEqual(len(doc["smpl_parents"]), 24)
 
+    def test_softbody_endpoint(self):
+        code, _, raw = self._post("/softbody?settle=0.05", self.fig_png)
+        self.assertEqual(code, 200)
+        doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual(doc["schema"], "slice.softbody/1.0")
+        self.assertEqual(doc["state"], "predicted")
+        self.assertGreater(doc["solver"]["particle_count"], 500)
+        self.assertGreater(doc["diagnostics"]["max_displacement_m"], 0.0)
+
+    def test_mesh_softbody_json_and_gltf_endpoints(self):
+        code, _, raw = self._post("/mesh?format=json&softbody=1&softbody_settle=0.05", self.fig_png)
+        self.assertEqual(code, 200)
+        doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual(doc["softbody"]["schema"], "slice.softbody/1.0")
+        self.assertGreater(doc["softbody"]["diagnostics"]["max_displacement_m"], 0.0)
+
+        code, _, gltf = self._post("/mesh?format=gltf&softbody=1&softbody_settle=0.05", self.fig_png)
+        self.assertEqual(code, 200)
+        gdoc = json.loads(gltf.decode("utf-8"))
+        self.assertEqual(gdoc["meshes"][0]["weights"], [1.0])
+        self.assertEqual(gdoc["meshes"][0]["extras"]["targetNames"], ["NeuralSoftBody"])
+
     def test_mesh_glb_gltf_and_obj_endpoints(self):
         code, hdrs, glb = self._post("/mesh?format=glb", self.fig_png)
         self.assertEqual(code, 200)
@@ -137,6 +159,7 @@ class TestRest3D(unittest.TestCase):
         self.assertIn('id="cv3d"', html)
         self.assertIn("/mesh?format=json", html)
         self.assertIn("downloadMesh('glb'", html)
+        self.assertIn('id="softbody3d"', html)
 
 
 if __name__ == "__main__":

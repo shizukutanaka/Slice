@@ -81,6 +81,24 @@ class TestRestScene3D(unittest.TestCase):
             self.assertGreater(len(p["faces"]), 100)
             self.assertEqual(len(p["joints_3d"]), 24)
 
+    def test_scene3d_softbody_json_and_gltf(self):
+        code, _, raw = self._post("/scene3d?format=json&softbody=1", self.png_two)
+        self.assertEqual(code, 200)
+        doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual(len(doc["people"]), 2)
+        for person in doc["people"]:
+            self.assertEqual(person["softbody"]["schema"], "slice.softbody/1.0")
+            self.assertGreater(person["softbody"]["diagnostics"]["max_displacement_m"], 0.0)
+
+        code, _, raw_gltf = self._post("/scene3d?format=gltf&softbody=1", self.png_two)
+        self.assertEqual(code, 200)
+        gdoc = json.loads(raw_gltf.decode("utf-8"))
+        self.assertEqual(len(gdoc["meshes"]), 2)
+        for mesh_doc in gdoc["meshes"]:
+            self.assertEqual(len(mesh_doc["primitives"][0]["targets"]), 1)
+            self.assertEqual(mesh_doc["weights"], [1.0])
+            self.assertEqual(mesh_doc["extras"]["targetNames"], ["NeuralSoftBody"])
+
     def test_scene3d_glb_gltf_and_obj(self):
         code, hdrs, blob = self._post("/scene3d?format=glb", self.png_two)
         self.assertEqual(code, 200)

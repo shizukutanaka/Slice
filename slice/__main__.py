@@ -106,7 +106,7 @@ from . import (ascii, bvh, coco, gltf, heatmap, paf, svg)
 from . import (evid)
 from . import (imgqual)
 from . import (human)
-from . import (anim3d, depth, mesh, scene3d, smpl, unity, vrm, vrma)
+from . import (anim3d, depth, mesh, scene3d, smpl, softbody, unity, vrm, vrma)
 
 
 def _cmd_analyze(a) -> int:
@@ -894,6 +894,16 @@ def _cmd_mesh(a) -> int:
         )
         tex_png = tex_res["png_bytes"]
     inc_morph = bool(getattr(a, "morph_targets", False))
+    sb_res = None
+    sb_gltf = {}
+    if getattr(a, "softbody", False):
+        sb_res = softbody.simulate_mesh(
+            fit_res,
+            mesh_data=mesh_tpl,
+            template=tpl,
+            settle_seconds=float(getattr(a, "softbody_settle", 0.28) or 0.28),
+        )
+        sb_gltf = _softbody_target_args(sb_res)
     if a.format == "glb":
         if not a.output:
             print("--output is required for binary glb format", file=sys.stderr)
@@ -904,14 +914,18 @@ def _cmd_mesh(a) -> int:
             template=tpl,
             texture_png=tex_png,
             include_morph_targets=inc_morph,
+            **sb_gltf,
         )
         with open(a.output, "wb") as f:
             f.write(blob)
         print(f"wrote {a.output} ({len(blob)} bytes)", file=sys.stderr)
         return 0
     if a.format == "obj":
+        if sb_res is not None and a.rest:
+            print("--softbody OBJ export requires the fitted pose; omit --rest", file=sys.stderr)
+            return 2
         text = mesh.export_obj(fit_res, mesh=mesh_tpl, template=tpl,
-                               posed=not a.rest)
+                               posed=not a.rest, softbody_result=sb_res)
     else:
         text = mesh.export_skinned_gltf(
             fit_res,
@@ -919,6 +933,7 @@ def _cmd_mesh(a) -> int:
             template=tpl,
             texture_png=tex_png,
             include_morph_targets=inc_morph,
+            **sb_gltf,
         )
     if a.output:
         with open(a.output, "w", encoding="utf-8") as f:
@@ -926,6 +941,61 @@ def _cmd_mesh(a) -> int:
         print(f"wrote {a.output}", file=sys.stderr)
     else:
         print(text, end="")
+    return 0
+
+
+def _softbody_target_args(result: dict) -> dict:
+    """glTF morph-target kwargs for a static neural soft-body result."""
+    return {
+        "extra_morph_targets": [{
+            "name": "NeuralSoftBody",
+            "deltas": result["rest_deltas"],
+            "weight": 1.0,
+        }],
+        "softbody_report": softbody.compact_report(result),
+    }
+
+
+def _cmd_softbody(a) -> int:
+    """Simulate neural soft-body tissue deformation for one image."""
+    est = (pipeline.ROBUST_ESTIMATOR if a.robust
+           else pipeline.ESTIMATOR)
+    try:
+        with open(a.image, "rb") as f:
+            bmp = bitmap.decode(f.read())
+    except (bitmap.UnsupportedFormat, OSError) as e:
+        print(f"cannot load {a.image}: {e}", file=sys.stderr)
+        return 2
+    neural = None
+    if a.neural_model:
+        try:
+            neural = softbody.NeuralConstitutiveModel.load(a.neural_model)
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as e:
+            print(f"cannot load neural model {a.neural_model}: {e}", file=sys.stderr)
+            return 2
+    skel = est.estimate(bmp, a.model or "adult")
+    if not skel.joints:
+        print("no person detected", file=sys.stderr)
+        return 1
+    d_res = depth.estimate(skel, model=a.model)
+    fit_res = smpl.fit(skel, depth_result=d_res, model=a.model)
+    res = softbody.simulate_mesh(
+        fit_res,
+        neural_model=neural,
+        settle_seconds=a.settle,
+    )
+    text = json.dumps(res, ensure_ascii=False, indent=2)
+    if a.output:
+        with open(a.output, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"wrote {a.output}", file=sys.stderr)
+    else:
+        print(text)
+    print(
+        "softbody: max displacement "
+        f"{res['diagnostics']['max_displacement_m']:.4f} m",
+        file=sys.stderr,
+    )
     return 0
 
 
@@ -956,6 +1026,7 @@ def _cmd_vrm(a) -> int:
         texture_size=a.texture_size,
         include_morph_targets=not a.no_morph_targets,
         rest_pose=not a.posed,
+        include_softbody=bool(getattr(a, "softbody", False)),
     )
     with open(a.output, "wb") as f:
         f.write(blob)
@@ -990,11 +1061,20 @@ def _cmd_anim3d(a) -> int:
         skels, fps=a.fps, smooth_window=a.smooth, model=a.model,
         lock_feet=bool(getattr(a, "lock_feet", False)),
     )
+    sb_clip = None
+    if getattr(a, "softbody", False) and a.format in ("bvh", "vrma"):
+        print("--softbody is only supported for glb and gltf animation formats", file=sys.stderr)
+        return 2
+    if getattr(a, "softbody", False):
+        sb_clip = softbody.simulate_clip(
+            clip,
+            substeps_per_frame=int(getattr(a, "softbody_substeps", 4) or 4),
+        )
     if a.format == "glb":
         if not a.output:
             print("--output is required for binary glb format", file=sys.stderr)
             return 2
-        blob = anim3d.export_animated_glb(clip)
+        blob = anim3d.export_animated_glb(clip, softbody_result=sb_clip)
         with open(a.output, "wb") as f:
             f.write(blob)
         print(f"wrote {a.output} ({len(blob)} bytes, {clip['n_frames']} frames)",
@@ -1022,7 +1102,7 @@ def _cmd_anim3d(a) -> int:
         else:
             print(text, end="")
         return 0
-    text = anim3d.export_animated_gltf(clip)
+    text = anim3d.export_animated_gltf(clip, softbody_result=sb_clip)
     if a.output:
         with open(a.output, "w", encoding="utf-8") as f:
             f.write(text)
@@ -1047,6 +1127,7 @@ def _cmd_unity(a) -> int:
     payload = skels[0] if len(skels) == 1 else skels
     res = unity.export_unity_package(
         payload, a.output, fps=a.fps, model=a.model,
+        include_softbody=bool(getattr(a, "softbody", False)),
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
@@ -1095,12 +1176,20 @@ def _cmd_scene3d(a) -> int:
             print(f"--output is required for {a.format} format", file=sys.stderr)
             return 2
         if a.format == "glb":
-            blob = scene3d.export_animated_scene_glb(anim_scene)
+            blob = scene3d.export_animated_scene_glb(
+                anim_scene,
+                include_softbody=bool(getattr(a, "softbody", False)),
+                softbody_substeps=int(getattr(a, "softbody_substeps", 4) or 4),
+            )
             with open(a.output, "wb") as f:
                 f.write(blob)
             print(f"wrote {a.output} ({len(blob)} bytes, {anim_scene['person_count']} people, {anim_scene['n_frames']} frames)", file=sys.stderr)
             return 0
-        text = scene3d.export_animated_scene_gltf(anim_scene)
+        text = scene3d.export_animated_scene_gltf(
+            anim_scene,
+            include_softbody=bool(getattr(a, "softbody", False)),
+            softbody_substeps=int(getattr(a, "softbody_substeps", 4) or 4),
+        )
         with open(a.output, "w", encoding="utf-8") as f:
             f.write(text)
         print(f"wrote {a.output} ({anim_scene['person_count']} people, {anim_scene['n_frames']} frames)", file=sys.stderr)
@@ -1134,15 +1223,21 @@ def _cmd_scene3d(a) -> int:
         print(f"--output is required for {a.format} format", file=sys.stderr)
         return 2
     if a.format == "glb":
-        blob = scene3d.export_scene_glb(scene)
+        blob = scene3d.export_scene_glb(
+            scene, include_softbody=bool(getattr(a, "softbody", False))
+        )
         with open(a.output, "wb") as f:
             f.write(blob)
         print(f"wrote {a.output} ({len(blob)} bytes, {scene['person_count']} people)", file=sys.stderr)
         return 0
     if a.format == "obj":
-        text = scene3d.export_scene_obj(scene)
+        text = scene3d.export_scene_obj(
+            scene, include_softbody=bool(getattr(a, "softbody", False))
+        )
     else:
-        text = scene3d.export_scene_gltf(scene)
+        text = scene3d.export_scene_gltf(
+            scene, include_softbody=bool(getattr(a, "softbody", False))
+        )
     with open(a.output, "w", encoding="utf-8") as f:
         f.write(text)
     print(f"wrote {a.output} ({scene['person_count']} people)", file=sys.stderr)
@@ -2035,9 +2130,27 @@ def main(argv=None) -> int:
                     help="baked UV texture resolution in pixels (default 256)")
     ms.add_argument("--morph-targets", action="store_true",
                     help="export 5 SMPL-beta morph targets (Blender Shape Keys / Unity BlendShapes)")
+    ms.add_argument("--softbody", action="store_true",
+                    help="add neural soft-body tissue deformation (morph target in glTF/GLB, baked in OBJ)")
+    ms.add_argument("--softbody-settle", type=float, default=0.28,
+                    help="static soft-body settling time in seconds (default 0.28)")
     ms.add_argument("-o", "--output",
                     help="write mesh file (defaults to stdout for gltf/obj)")
     ms.set_defaults(fn=_cmd_mesh)
+
+    sb = sub.add_parser(
+        "softbody", help="simulate neural soft-body tissue deformation as JSON")
+    sb.add_argument("image")
+    sb.add_argument("--model", choices=sorted(BODY_MODELS), default=None)
+    sb.add_argument("--robust", action="store_true",
+                    help="robust estimation profile")
+    sb.add_argument("--settle", type=float, default=0.28,
+                    help="settling time in seconds (default 0.28)")
+    sb.add_argument("--neural-model", default=None,
+                    help="external neural constitutive model JSON path")
+    sb.add_argument("-o", "--output",
+                    help="write the soft-body simulation JSON")
+    sb.set_defaults(fn=_cmd_softbody)
 
     vr = sub.add_parser(
         "vrm",
@@ -2058,6 +2171,8 @@ def main(argv=None) -> int:
                     help="omit SMPL-beta morph targets")
     vr.add_argument("--posed", action="store_true",
                     help="keep fitted pose instead of VRM 1.0 rest T-pose")
+    vr.add_argument("--softbody", action="store_true",
+                    help="add neural soft-body deformation as a weighted morph target")
     vr.add_argument("-o", "--output", required=True,
                     help="output .vrm file path")
     vr.set_defaults(fn=_cmd_vrm)
@@ -2077,6 +2192,10 @@ def main(argv=None) -> int:
                     help="temporal smoothing window (default 3)")
     a3.add_argument("--lock-feet", action="store_true",
                     help="snap lowest foot to ground_y=0 and damp stance foot slide")
+    a3.add_argument("--softbody", action="store_true",
+                    help="add continuous neural soft-body vertex animation to glTF/GLB")
+    a3.add_argument("--softbody-substeps", type=int, default=4,
+                    help="minimum soft-body solver substeps per frame (default 4; solver stays <=1/240s)")
     a3.add_argument("-o", "--output", help="output file path")
     a3.set_defaults(fn=_cmd_anim3d)
 
@@ -2090,6 +2209,8 @@ def main(argv=None) -> int:
                     help="robust estimation profile")
     un.add_argument("--fps", type=float, default=24.0,
                     help="animation frame rate for multi-frame input (default 24)")
+    un.add_argument("--softbody", action="store_true",
+                    help="include neural soft-body deformation in GLB/OBJ assets")
     un.add_argument("-o", "--output", required=True,
                     help="output directory for the Unity package")
     un.set_defaults(fn=_cmd_unity)
@@ -2114,6 +2235,10 @@ def main(argv=None) -> int:
                     help="temporal smoothing window for multi-frame input (default 3)")
     s3.add_argument("--no-lock-feet", action="store_true",
                     help="disable ground-contact foot locking on multi-frame scenes")
+    s3.add_argument("--softbody", action="store_true",
+                    help="include neural soft-body deformation in glTF/GLB/OBJ output")
+    s3.add_argument("--softbody-substeps", type=int, default=4,
+                    help="minimum animated soft-body solver substeps per frame (default 4)")
     s3.add_argument("--format", choices=("glb", "gltf", "obj", "json"),
                     default="glb")
     s3.add_argument("-o", "--output", default=None,

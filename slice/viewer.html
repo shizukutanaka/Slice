@@ -75,6 +75,7 @@
   <div id="mesh3d-meta">—</div>
   <label><input type="checkbox" id="showSkel3d" checked> 3D SMPL骨格を表示</label>
   <label><input type="checkbox" id="useTex3d" checked> 写真テクスチャを適用</label>
+  <label><input type="checkbox" id="softbody3d"> 神経軟体物理 (Soft-body)</label>
   <label><input type="checkbox" id="scene3dMode"> 複数人 3D シーン</label>
   <div id="morph3d-ctrl" hidden>
     <div style="font-size:11px;color:#888;margin:6px 0 4px">Shape Keys (SMPL-β)</div>
@@ -125,6 +126,7 @@ const animCtrl = document.getElementById('anim3d-ctrl');
 const morphCtrl = document.getElementById('morph3d-ctrl');
 const morphSlidersEl = document.getElementById('morph3d-sliders');
 const useTex3dEl = document.getElementById('useTex3d');
+const softbody3dEl = document.getElementById('softbody3d');
 const lockFeet3dEl = document.getElementById('lockFeet3d');
 const scrub3d = document.getElementById('scrub3d');
 const play3dBtn = document.getElementById('play3d');
@@ -146,6 +148,14 @@ document.getElementById('showPred').onchange = draw;
 document.getElementById('showSkel3d').onchange = () => viewMode === '3d' && draw3d();
 if (useTex3dEl) {
   useTex3dEl.onchange = () => viewMode === '3d' && draw3d();
+}
+if (softbody3dEl) {
+  softbody3dEl.onchange = () => {
+    meshData = null;
+    sceneData = null;
+    if (animFramesB64 && animFramesB64.length > 1) loadAnim3d();
+    else if (viewMode === '3d' && !animClip) loadAndDraw3d();
+  };
 }
 if (lockFeet3dEl) {
   lockFeet3dEl.onchange = () => {
@@ -323,7 +333,8 @@ async function loadAndDraw3d() {
     if (morphCtrl) morphCtrl.hidden = true;
     if (!sceneData) {
       document.getElementById('mesh3d-meta').textContent = '複数人 3D シーン構築中…';
-      const res = await fetch('/scene3d?format=json', { method: 'POST', body: lastBlob });
+      const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
+      const res = await fetch(`/scene3d?format=json${sb}`, { method: 'POST', body: lastBlob });
       const data = await res.json();
       if (data.error) {
         document.getElementById('mesh3d-meta').textContent = data.error;
@@ -345,7 +356,8 @@ async function loadAndDraw3d() {
   }
   if (!meshData) {
     document.getElementById('mesh3d-meta').textContent = '3D フィット中…';
-    const res = await fetch('/mesh?format=json&texture=1&morph_targets=1&texture_size=128', {
+    const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
+    const res = await fetch(`/mesh?format=json&texture=1&morph_targets=1&texture_size=128${sb}`, {
       method: 'POST',
       body: lastBlob,
     });
@@ -362,16 +374,18 @@ async function loadAndDraw3d() {
     `<div class="row"><span>state</span><span class="tag pred">${meshData.state}</span></div>` +
     `<div class="row"><span>depth_spread_m</span><b>${meshData.depth_spread_m}m</b></div>` +
     `<div class="row"><span>fit_error_m</span><b>${meshData.fit_error_m}m</b></div>` +
-    `<div class="row"><span>vertices / faces</span><b>${meshData.vertices.length} / ${meshData.faces.length}</b></div>`;
+    `<div class="row"><span>vertices / faces</span><b>${meshData.vertices.length} / ${meshData.faces.length}</b></div>` +
+    (meshData.softbody ? `<div class="row"><span>soft-body max</span><b>${meshData.softbody.diagnostics.max_displacement_m}m</b></div>` : '');
   draw3d();
 }
 
 async function loadAnim3d() {
   if (!animFramesB64 || animFramesB64.length < 2) return;
   const lockFeet = lockFeet3dEl && lockFeet3dEl.checked ? 1 : 0;
+  const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
   document.getElementById('mesh3d-meta').textContent =
     `3D アニメーションフィット中 (${animFramesB64.length} frames)…`;
-  const res = await fetch(`/anim3d?format=json&fps=12&smooth=3&lock_feet=${lockFeet}`, {
+  const res = await fetch(`/anim3d?format=json&fps=12&smooth=3&lock_feet=${lockFeet}${sb}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ frames: animFramesB64, fps: 12, smooth: 3, lock_feet: Boolean(lockFeet) }),
@@ -409,7 +423,8 @@ function applyAnimFrame(idx) {
     `<div class="row"><span>state</span><span class="tag pred">${animClip.state}</span></div>` +
     `<div class="row"><span>frames</span><b>${animClip.frame_count} (${animClip.duration_s}s)</b></div>` +
     `<div class="row"><span>fit_error_m</span><b>${fr.fit_error_m}m</b></div>` +
-    `<div class="row"><span>vertices / faces</span><b>${fr.vertices.length} / ${animClip.faces.length}</b></div>`;
+    `<div class="row"><span>vertices / faces</span><b>${fr.vertices.length} / ${animClip.faces.length}</b></div>` +
+    (animClip.softbody ? `<div class="row"><span>soft-body max</span><b>${animClip.softbody.diagnostics.max_displacement_m}m</b></div>` : '');
   if (viewMode === '3d') draw3d();
 }
 
@@ -447,10 +462,11 @@ function triggerDownload(blob, filename) {
 async function downloadMesh(fmt, filename) {
   if (!lastBlob) return;
   const wantTex = useTex3dEl && useTex3dEl.checked && (fmt === 'glb' || fmt === 'gltf');
+  const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
   const extras = (!isScene3dMode() && (fmt === 'glb' || fmt === 'gltf'))
-    ? `&morph_targets=1${wantTex ? '&texture=1' : ''}`
-    : '';
-  const endpoint = isScene3dMode() ? `/scene3d?format=${fmt}` : `/mesh?format=${fmt}${extras}`;
+    ? `&morph_targets=1${wantTex ? '&texture=1' : ''}${sb}`
+    : (fmt === 'obj' ? sb : '');
+  const endpoint = isScene3dMode() ? `/scene3d?format=${fmt}${sb}` : `/mesh?format=${fmt}${extras}`;
   const outName = isScene3dMode() ? filename.replace('slice_body', 'slice_scene') : filename;
   const res = await fetch(endpoint, { method: 'POST', body: lastBlob });
   if (!res.ok) return;
@@ -467,7 +483,8 @@ async function downloadTexturePng() {
 async function downloadVrm() {
   if (!lastBlob) return;
   const wantTex = useTex3dEl && useTex3dEl.checked ? 1 : 0;
-  const res = await fetch(`/vrm?texture=${wantTex}&morph_targets=1`, { method: 'POST', body: lastBlob });
+  const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
+  const res = await fetch(`/vrm?texture=${wantTex}&morph_targets=1${sb}`, { method: 'POST', body: lastBlob });
   if (!res.ok) return;
   triggerDownload(await res.blob(), 'slice_avatar.vrm');
 }
@@ -475,7 +492,8 @@ async function downloadVrm() {
 async function downloadAnim(fmt, filename) {
   if (!animFramesB64 || animFramesB64.length < 2) return;
   const lockFeet = lockFeet3dEl && lockFeet3dEl.checked ? 1 : 0;
-  const res = await fetch(`/anim3d?format=${fmt}&fps=12&smooth=3&lock_feet=${lockFeet}`, {
+  const sb = softbody3dEl && softbody3dEl.checked && (fmt === 'glb' || fmt === 'gltf') ? '&softbody=1' : '';
+  const res = await fetch(`/anim3d?format=${fmt}&fps=12&smooth=3&lock_feet=${lockFeet}${sb}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ frames: animFramesB64, fps: 12, smooth: 3, lock_feet: Boolean(lockFeet) }),
@@ -493,7 +511,8 @@ async function downloadUnity() {
         body: JSON.stringify({ frames: animFramesB64, fps: 12 }),
       }
     : { method: 'POST', body: lastBlob };
-  const res = await fetch('/unity', opts);
+  const sb = softbody3dEl && softbody3dEl.checked ? '?softbody=1' : '';
+  const res = await fetch(`/unity${sb}`, opts);
   if (!res.ok) return;
   triggerDownload(await res.blob(), 'slice_unity_package.zip');
 }

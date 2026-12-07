@@ -92,6 +92,19 @@ class TestScene3D(unittest.TestCase):
         for p in people:
             self.assertAlmostEqual(p["bounds_m"]["min"][1], 0.0, places=3)
 
+    def test_scene_gltf_and_obj_include_neural_softbody(self):
+        scene = scene3d.reconstruct_scene(self.skels)
+        doc = scene3d.to_scene_gltf(scene, include_softbody=True, softbody_settle=0.05)
+        self.assertEqual(len(doc["meshes"]), 2)
+        for mesh_doc in doc["meshes"]:
+            prim = mesh_doc["primitives"][0]
+            self.assertEqual(len(prim["targets"]), 1)
+            self.assertEqual(mesh_doc["weights"], [1.0])
+            self.assertEqual(mesh_doc["extras"]["targetNames"], ["NeuralSoftBody"])
+        obj_plain = scene3d.export_scene_obj(scene)
+        obj_soft = scene3d.export_scene_obj(scene, include_softbody=True, softbody_settle=0.05)
+        self.assertNotEqual(obj_plain, obj_soft)
+
     def test_collision_separation_guard(self):
         # Two identical skeletons at the exact same pixel location must be separated.
         dup = [self.skels[0], self.skels[0]]

@@ -83,6 +83,19 @@ class TestVrm1Export(unittest.TestCase):
         self.assertIn("neutral", ext["expressions"]["preset"])
         self.assertEqual(len(ext["firstPerson"]["meshAnnotations"]), 1)
 
+    def test_vrm_can_carry_neural_softbody_morph_target(self):
+        doc = vrm.to_vrm_gltf(
+            self.fit_res, include_softbody=True, softbody_settle=0.05
+        )
+        prim = doc["meshes"][0]["primitives"][0]
+        self.assertEqual(len(prim["targets"]), 6)
+        self.assertEqual(doc["meshes"][0]["weights"][-1], 1.0)
+        self.assertEqual(doc["meshes"][0]["extras"]["targetNames"][-1], "NeuralSoftBody")
+        self.assertEqual(
+            doc["asset"]["extras"]["neural_softbody"]["schema"],
+            "slice.softbody/1.0",
+        )
+
     def test_export_vrm_from_image_and_rest_and_cli(self):
         blob = vrm.export_vrm_from_image(
             self.bmp, self.skel, self.fit_res, depth_result=self.d_res,
@@ -99,7 +112,7 @@ class TestVrm1Export(unittest.TestCase):
 
         # REST POST /vrm
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/vrm?texture=1&texture_size=128&morph_targets=1&name=WebAvatar",
+            f"http://127.0.0.1:{self.port}/vrm?texture=1&texture_size=128&morph_targets=1&name=WebAvatar&softbody=1",
             data=self.png, method="POST",
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -107,6 +120,11 @@ class TestVrm1Export(unittest.TestCase):
             self.assertIn("slice_avatar.vrm", resp.headers.get("Content-Disposition", ""))
             rblob = resp.read()
         self.assertEqual(rblob[:4], b"glTF")
+        chunk_len_r, chunk_type_r = struct.unpack_from("<I4s", rblob, 12)
+        self.assertEqual(chunk_type_r, b"JSON")
+        rdoc = json.loads(rblob[20:20 + chunk_len_r].decode("utf-8"))
+        self.assertEqual(rdoc["meshes"][0]["extras"]["targetNames"][-1], "NeuralSoftBody")
+        self.assertEqual(rdoc["meshes"][0]["weights"][-1], 1.0)
 
         # Viewer button check
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=10) as resp:
@@ -120,7 +138,7 @@ class TestVrm1Export(unittest.TestCase):
                 f.write(self.png)
             res = subprocess.run(
                 [sys.executable, "-m", "slice", "vrm", img_path,
-                 "--texture-size", "128", "--name", "CliAvatar", "-o", out_vrm],
+                 "--texture-size", "128", "--name", "CliAvatar", "--softbody", "-o", out_vrm],
                 capture_output=True, text=True, timeout=60,
             )
             self.assertEqual(res.returncode, 0, res.stderr)

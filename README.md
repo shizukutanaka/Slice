@@ -66,6 +66,12 @@ python3 -m slice track frame001.png frame002.png frame003.png
 # Local web viewer (drag & drop to analyze)
 python3 -m slice serve --port 8000
 # -> http://127.0.0.1:8000
+
+# Predictive neural soft-body tissue deformation (glTF/GLB morph target)
+python3 -m slice mesh person.png --softbody --format glb -o body.glb
+python3 -m slice softbody person.png -o softbody.json
+python3 -m slice scene3d group.png --softbody --format glb -o scene.glb
+python3 -m slice vrm person.png --softbody -o avatar.vrm
 ```
 
 Pipeline: Import → Pose (silhouette estimation) → Skeleton →
@@ -203,6 +209,7 @@ python3 -m slice serve --port 8000
 | POST | `/smpl?model=&robust=1` | 画像bytes → SMPL-24 θ/β フィット JSON（`state: predicted`） |
 | POST | `/mesh?format=gltf\|glb\|obj\|json` | 画像bytes → 3D スキニングメッシュ（GLB/glTF/OBJ/ビューア用JSON） |
 | POST | `/anim3d?format=glb\|gltf\|bvh\|json` | 複数フレームJSON → 3D アニメーション（GLB/glTF/3D BVH/ビューア用JSON） |
+| POST | `/softbody` | 画像bytes → 神経軟体物理シミュレーションJSON（`state: predicted`） |
 | POST | `/unity` | 画像bytes または 複数フレームJSON → Unity Humanoid パッケージ（`.zip`） |
 | POST | `/scene3d?format=glb\|gltf\|obj\|json` | 画像bytes → 複数人 3D シーン統合出力（GLB/glTF/OBJ/ビューア用JSON） |
 | GET | `/knowledge` | 保存済み一覧 |
@@ -291,6 +298,7 @@ Import → Pose(シルエット推定) → Skeleton
 
 `lift`（擬似3D） `depth`（単眼3D幾何深度推定・`DepthEstimator`ポート）
 `smpl`（SMPL-24 θ/βフィッティング） `mesh`（4ボーンLBSスキニングメッシュ・glTF 2.0/GLB/OBJ出力）
+`softbody`（神経構成モデル付き質点-バネ軟組織物理・glTF morph target）
 `anim3d`（複数フレーム3Dアニメーション・GLB/glTF/3D BVH出力） `unity`（Unity Humanoid対応表・C# AssetPostprocessor・パッケージ出力）
 `rig`（骨ツリー） `retarget`（ポーズ転写）
 `ik`（2-bone IK） `scale`（実寸換算） `bvh` / `gltf` / `coco`

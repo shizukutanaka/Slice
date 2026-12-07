@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from typing import Dict, Optional, Tuple
 
-from . import bitmap, depth, mesh, smpl, texture3d
+from . import bitmap, depth, mesh, smpl, softbody, texture3d
 from .skeleton import PREDICTED, Skeleton
 
 # SMPL-24 joint index -> VRM 1.0 humanoid bone name
@@ -76,6 +76,8 @@ def to_vrm_gltf(
     include_morph_targets: bool = True,
     rest_pose: bool = True,
     template: Optional[dict] = None,
+    include_softbody: bool = False,
+    softbody_settle: float = 0.28,
 ) -> dict:
     """Build a VRM 1.0 (`VRMC_vrm`) glTF 2.0 document dict from an SMPL fit."""
     export_fit = dict(smpl_fit)
@@ -83,12 +85,27 @@ def to_vrm_gltf(
         export_fit["thetas"] = [0.0] * (smpl.NUM_JOINTS * 3)
         export_fit["transl"] = [0.0, 0.0, 0.0]
 
+    extra_morph_targets = None
+    softbody_report = None
+    if include_softbody:
+        sb_res = softbody.simulate_mesh(
+            export_fit, template=template, settle_seconds=softbody_settle
+        )
+        extra_morph_targets = [{
+            "name": "NeuralSoftBody",
+            "deltas": sb_res["rest_deltas"],
+            "weight": 1.0,
+        }]
+        softbody_report = softbody.compact_report(sb_res)
+
     doc = mesh.to_skinned_gltf(
         export_fit,
         template=template,
         name=name,
         texture_png=texture_png,
         include_morph_targets=include_morph_targets,
+        extra_morph_targets=extra_morph_targets,
+        softbody_report=softbody_report,
     )
 
     # Locate the skinned mesh node index (immediately after the 24 SMPL joint nodes).
@@ -160,6 +177,8 @@ def to_vrm_gltf(
     extras["vrm_spec_version"] = "1.0"
     extras["rest_pose"] = bool(rest_pose)
     extras["fitted_betas"] = [round(float(b), 4) for b in smpl_fit.get("betas", [])]
+    if include_softbody:
+        extras["neural_softbody"] = softbody_report
     return doc
 
 
@@ -172,6 +191,8 @@ def export_vrm_bytes(
     include_morph_targets: bool = True,
     rest_pose: bool = True,
     template: Optional[dict] = None,
+    include_softbody: bool = False,
+    softbody_settle: float = 0.28,
 ) -> bytes:
     """Export a binary VRM 1.0 (`.vrm` / GLB 2.0) avatar."""
     doc = to_vrm_gltf(
@@ -182,6 +203,8 @@ def export_vrm_bytes(
         include_morph_targets=include_morph_targets,
         rest_pose=rest_pose,
         template=template,
+        include_softbody=include_softbody,
+        softbody_settle=softbody_settle,
     )
     return mesh.pack_glb(doc)
 
@@ -199,6 +222,8 @@ def export_vrm_from_image(
     include_morph_targets: bool = True,
     rest_pose: bool = True,
     template: Optional[dict] = None,
+    include_softbody: bool = False,
+    softbody_settle: float = 0.28,
 ) -> bytes:
     """Bake photo UV texture from `bmp` (if enabled) and export a `.vrm` 1.0 avatar."""
     tex_png = None
@@ -216,4 +241,6 @@ def export_vrm_from_image(
         include_morph_targets=include_morph_targets,
         rest_pose=rest_pose,
         template=template,
+        include_softbody=include_softbody,
+        softbody_settle=softbody_settle,
     )

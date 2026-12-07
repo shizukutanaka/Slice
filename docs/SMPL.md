@@ -108,11 +108,17 @@ Unity での読み込みは未検証。
    中央値コンセンサス β と時間平滑化 θ/平行移動を求め、`animations[0]` 付きの
    スキニング済み GLB/glTF 2.0 および複数フレーム 3D BVH（ZXY オイラー角）を出力可能。
    Blender 5.3.0 ヘッドレスでアニメーション付き GLB と 3D BVH の読み込み・フレーム間移動を検証済み。
-5. **Unity Humanoid ブリッジ（`slice/unity.py`）** — SMPL-24 から Unity `HumanTrait.BoneName`
+5. **神経軟体物理（`slice/softbody.py`）** — LBS メッシュ頂点を質点化し、
+   メッシュ辺バネ・重力・床接触・骨格アンカーを持つ soft-body solver と、
+   ひずみ/速度/部位特徴から stiffness・damping・inertia を変調する小さな
+   ニューラルネットワークを実装。静的メッシュは glTF morph target、
+   アニメーションはフレーム別 morph target の `weights` トラックとして出力できる。
+   詳細は `docs/SOFTBODY.md`。
+6. **Unity Humanoid ブリッジ（`slice/unity.py`）** — SMPL-24 から Unity `HumanTrait.BoneName`
    （22 ボーン）への対応表、Z反転座標変換、`HumanDescription` JSON、および
    `Editor/SliceHumanoidPostprocessor.cs`（`AssetPostprocessor`）を含む Unity 向けパッケージを出力可能。
    C# スクリプトは `dotnet` でコンパイル検証済みだが、Unity Editor 実機ランタイムでの読み込みは未検証。
-6. **CLI** — `python3 -m slice depth <img.png>` / `python3 -m slice smpl <img.png>` /
+7. **CLI** — `python3 -m slice depth <img.png>` / `python3 -m slice smpl <img.png>` /
    `python3 -m slice mesh <img.png> --format glb -o body.glb` /
    `python3 -m slice anim3d f1.png f2.png -o motion.glb` /
    `python3 -m slice unity f1.png f2.png -o unity_pkg/` で実行できる。

@@ -74,6 +74,26 @@ class TestFootLockAndAnimatedScene3D(unittest.TestCase):
         self.assertGreater(fl["foot_slide_before_m"], 0.01)
         self.assertLess(fl["foot_slide_after_m"], fl["foot_slide_before_m"])
 
+    def test_animated_scene_gltf_merges_softbody_targets_and_weights(self):
+        anim_scene = scene3d.reconstruct_animated_scene(
+            self.two_frames_skels, fps=12.0, smooth_window=3, lock_feet=True
+        )
+        doc = scene3d.to_animated_scene_gltf(
+            anim_scene, include_softbody=True, softbody_substeps=1
+        )
+        self.assertEqual(len(doc["meshes"]), 2)
+        for mesh_doc in doc["meshes"]:
+            prim = mesh_doc["primitives"][0]
+            self.assertEqual(len(prim["targets"]), anim_scene["n_frames"])
+            self.assertTrue(
+                mesh_doc["extras"]["targetNames"][0].startswith("SoftBodyFrame")
+            )
+        weight_channels = [
+            ch for ch in doc["animations"][0]["channels"]
+            if ch["target"]["path"] == "weights"
+        ]
+        self.assertEqual(len(weight_channels), 2)
+
     def test_reconstruct_animated_scene_tracks_swapped_order(self):
         # Deliberately reverse frame 1's detection order to test track identity persistence.
         swapped = [

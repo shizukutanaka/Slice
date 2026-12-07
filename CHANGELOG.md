@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- softbody: 神経ネットワーク変調つき軟体物理を追加。SMPL-24メッシュ頂点を質点、メッシュ辺を粘弾性バネ、LBS位置を解剖学的アンカーとする mass-spring solver に、局所ひずみ・速度・末端部位度から stiffness/damping/inertia を変調する 6→8→3 MLP を接続。静的 `mesh --softbody` は glTF/GLB に重み1の `NeuralSoftBody` morph target、OBJ/JSON に変形済み頂点を出力し、`anim3d --softbody` は粒子状態をフレーム間で引き継ぐ連続シミュレーションをフレーム別 morph target の `weights` アニメーションとして書き出す。`slice softbody` CLI、`POST /softbody`、`/mesh`・`/anim3d`・`/scene3d`・`/vrm`・`/unity` の `softbody` オプション、ビューアの「神経軟体物理」トグルを接続。全出力は `state:"predicted"` で、同梱MLPは実測学習済みモデルではなく差替・再学習可能な決定的構成プライアであることを開示する（`docs/SOFTBODY.md`）。
 - pose: 胴に癒着した腕の肘・手首を `predicted` として記録する。胴の余剰幅から推定した座標と信頼度は維持しつつ、Knowledge JSON とベンチマークでは分離した腕の観測と区別する。
 - knowledge: `source.name` に入力パスのファイル名部分だけを残す。`slice analyze ~/Pictures/家族/hanako.png` のように渡したパス全体（OS のユーザー名・フォルダ名）が、画像を捨てた後も共有・梱包される Knowledge JSON に残っていた（`batch`/`audit`/`diff`/REST の `X-Image-Name` も同じ `build()` を通るため一括で是正。`/` と `\` の両区切りに対応）。仕様 `docs/KNOWLEDGE_JSON.md` を更新し `tests/test_knowledge_spec.py` で固定。
 - pose: 腕スキャンの分離マージンを2列から1列へ緩和。大判入力では512pxダウンスケールで腕ランと胴端の隙間が1列に圧縮され、肘・手首が全て落ちていた（ベンチマーク large 検出率 0.7778→0.9445、640x960 は全19関節が復帰し `no_observed_wrists` 警告も解消。1200x1800 の左腕はダウンスケールで胴ラン自体に癒着しており、マージンでは回復できない別因として `docs/BENCHMARK.md` に記録）。あわせて腕スキャンの行ランを走査帯域分だけ事前計算して脚到達判定と共用し、再計算を排除（緩和で有効化された股下追跡のコストを相殺し、large の処理時間は従来水準を維持）。

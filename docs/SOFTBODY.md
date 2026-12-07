@@ -31,7 +31,7 @@ JSON には任意で `provenance` 文字列を入れられる。export artifact 
 実際に使われた重みの SHA-256 fingerprint と provenance を開示する。外部重みを同梱プライアと
 偽って表示することはなく、provenance が無い外部重みは unspecified として明示される。
 
-## 校正モデルの学習 CLI
+## 校正モデルの学習 CLI / REST
 
 校正サンプルがある場合は `softbody-train` が Python コードなしで検証付きの
 custom model JSON を作る。入力は `slice.neural-constitutive-samples/1.0` JSONである。
@@ -68,6 +68,23 @@ stdout の training report は train/validation loss、sample 数、seed、base/
 重み・provenance だけを読む）。`--base-model existing.json` で既存モデルから継続学習できる。
 `--sample-provenance` は sample JSON の provenance を上書きし、trained model JSON と後続 artifact の
 provenance に残る。validation loss が増えた場合は warning を出すが、採用可否は利用者の校正データ品質に依存する。
+
+REST では同じ学習 workflow を `POST /softbody-train` に sample JSON body として実行できる。
+応答はそのまま `--neural-model` / `neural_model` / viewer upload に使える trained model JSON で、
+train/validation loss・base/final fingerprint・warning を `training` object に保持する。
+
+```bash
+curl -X POST --data-binary @samples.json \
+  'http://127.0.0.1:8000/softbody-train?epochs=200&learning_rate=0.02&validation_fraction=0.2&sample_name=samples.json' \
+  -o calibrated.json
+```
+
+query parameter は CLI と同じ `epochs` / `learning_rate` / `seed` / `validation_fraction` /
+`sample_provenance` に加え、継続学習用の URL-encoded `base_model` JSON を受け付ける。
+REST の上限は 100000 samples・2000000 sample-epochs・5000 epochs で、超過時は学習前に 400 を返す。
+viewer の「校正 samples JSON」に同じ JSON を選択すると、この endpoint で学習し、現在の custom model があれば
+`base_model` として継続学習する。成功した model は自動で preview/download に適用され、「model JSONを保存」から
+`calibrated.json` として保存できる。
 
 ## API
 
@@ -135,7 +152,8 @@ python3 -m slice anim3d f*.png --softbody --neural-model calibrated.json --forma
 | `POST /scene3d?...&softbody=1&softbody_basis=12` | 複数人メッシュごとの morph target / OBJ / JSON 頂点に適用。長尺 animated scene は basis圧縮 |
 | `POST /vrm?...&softbody=1` | VRM avatar に `NeuralSoftBody` morph target を追加 |
 | `POST /unity?...&softbody=1&softbody_basis=12` | Unity package の GLB/OBJ に適用し `neural_softbody.json` を同梱 |
-| ビューア「神経軟体物理」 | 3D プレビューと GLB/glTF/OBJ/VRM/Unity/animation download に適用。校正 neural model JSON をアップロードすると全 soft-body request に使う |
+| `POST /softbody-train` | 校正 samples JSON body から検証指標付き trained model JSON を返す。`base_model` で継続学習 |
+| ビューア「神経軟体物理」 | 3D プレビューと GLB/glTF/OBJ/VRM/Unity/animation download に適用。校正 neural model JSON をアップロード、または samples JSON からブラウザ内で学習した model を全 soft-body request に使い、保存できる |
 
 REST でも同じモデルを `neural_model` query parameter に URL-encoded JSON として渡せる。
 これは `/softbody`・`/mesh`・`/anim3d`・`/scene3d`・`/vrm`・`/unity` の soft-body 経路で共通である。

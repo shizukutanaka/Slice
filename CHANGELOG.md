@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- softbody/rest/viewer: `POST /softbody-train` を追加し、CLIと同じ検証付き neural constitutive model 学習を sample JSON body から実行できるようにする。viewer は校正 samples JSON 選択だけで学習（custom model があれば `base_model` 継続学習）し、結果を preview/download へ即適用・保存できる。trained model JSON に train/validation loss・base/final fingerprint・warning metadata を保持する。
+
 - softbody/viewer: 校正 neural constitutive model JSON をブラウザ viewer からアップロードできるようにする。3D preview、scene/animation preview、GLB/glTF/OBJ/VRM/Unity/animation download の soft-body request に URL-encoded `neural_model` として伝播し、同梱プライアへ戻す control と invalid/oversized JSON の status 表示を追加する。
 
 - softbody: 外部 neural constitutive model の校正 workflow を追加。`slice softbody-train samples.json -o calibrated.json` が `slice.neural-constitutive-samples/1.0` JSON を検証し、決定的な train/validation split・backpropagation training・validation loss report・model fingerprint/provenance 埋め込みを行う。学習済みモデルは既存の `--neural-model` / REST `neural_model` 経路でそのまま使える。

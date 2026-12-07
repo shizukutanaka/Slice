@@ -115,6 +115,75 @@ class TestRest3D(unittest.TestCase):
             self._post("/softbody?settle=0.05&neural_model=%7Bbad", self.fig_png)
         self.assertEqual(ctx.exception.code, 400)
 
+    def test_softbody_train_endpoint_returns_usable_calibrated_model(self):
+        samples = []
+        for i in range(8):
+            if i % 2:
+                x = [1.0, 1.0, 1.0, 1.0, 0.5, 1.0]
+                y = [1.1, 1.1, 1.1]
+            else:
+                x = [0.0, 0.0, 0.0, 0.0, 0.5, 0.0]
+                y = [0.7, 1.0, 0.8]
+            samples.append({"input": x, "target": y})
+        payload = json.dumps({
+            "schema": "slice.neural-constitutive-samples/1.0",
+            "provenance": "REST training measurements",
+            "samples": samples,
+        }).encode("utf-8")
+        code, headers, raw = self._post(
+            "/softbody-train?epochs=8&learning_rate=0.03&seed=3&validation_fraction=0.25&sample_name=fixture.json",
+            payload,
+        )
+        self.assertEqual(code, 200)
+        model_doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual(model_doc["schema"], "slice.neural-constitutive/1.0")
+        self.assertIn("REST training measurements", model_doc["provenance"])
+        self.assertIn("fixture.json", model_doc["provenance"])
+        training = model_doc["training"]
+        self.assertEqual((training["train_count"], training["validation_count"]), (6, 2))
+        self.assertLess(training["final_train_loss"], training["initial_train_loss"])
+        self.assertRegex(training["fingerprint_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(
+            headers.get("X-Slice-Neural-Model-Fingerprint"),
+            training["fingerprint_sha256"],
+        )
+        model = softbody.NeuralConstitutiveModel.from_dict(model_doc)
+        self.assertEqual(
+            softbody.neural_model_report(model)["fingerprint_sha256"],
+            training["fingerprint_sha256"],
+        )
+
+        neural_q = quote(json.dumps(model_doc, separators=(",", ":")), safe="")
+        code, _, raw = self._post(
+            f"/softbody?settle=0.03&neural_model={neural_q}", self.fig_png,
+        )
+        self.assertEqual(code, 200)
+        simulation = json.loads(raw.decode("utf-8"))
+        self.assertEqual(
+            simulation["neural_model"]["fingerprint_sha256"],
+            training["fingerprint_sha256"],
+        )
+
+        code, _, raw = self._post(
+            "/softbody-train?epochs=1&validation_fraction=0&base_model=" + neural_q,
+            payload,
+        )
+        self.assertEqual(code, 200)
+        continued = json.loads(raw.decode("utf-8"))
+        self.assertEqual(
+            continued["training"]["base_fingerprint_sha256"],
+            training["fingerprint_sha256"],
+        )
+
+        bad = dict(json.loads(payload.decode("utf-8")))
+        bad["samples"] = [{"input": [0.0] * 6, "target": [1.4, 1.0, 1.0]}]
+        with self.assertRaises(HTTPError) as ctx:
+            self._post("/softbody-train", json.dumps(bad).encode("utf-8"))
+        self.assertEqual(ctx.exception.code, 400)
+        with self.assertRaises(HTTPError) as ctx:
+            self._post("/softbody-train?epochs=0", payload)
+        self.assertEqual(ctx.exception.code, 400)
+
     def test_mesh_softbody_json_and_gltf_endpoints(self):
         code, _, raw = self._post("/mesh?format=json&softbody=1&softbody_settle=0.05", self.fig_png)
         self.assertEqual(code, 200)
@@ -180,8 +249,11 @@ class TestRest3D(unittest.TestCase):
         self.assertIn("downloadMesh('glb'", html)
         self.assertIn('id="softbody3d"', html)
         self.assertIn('id="neuralModelFile"', html)
+        self.assertIn('id="neuralTrainFile"', html)
+        self.assertIn('id="downloadNeuralModel"', html)
         self.assertIn('function softbodyQuery', html)
         self.assertIn('encodeURIComponent(neuralModelJson)', html)
+        self.assertIn('/softbody-train?epochs=100', html)
 
 
 if __name__ == "__main__":

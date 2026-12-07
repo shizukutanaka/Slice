@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import unittest
 from pathlib import Path
+from urllib.parse import unquote
 
 
 class TestViewer(unittest.TestCase):
@@ -61,10 +62,11 @@ const context = {
   setLineDash() {}, drawImage() {}, beginPath() {}, lineTo() {},
   moveTo() {}, arc() {}, stroke() {}, fill() {}
 };
-const document = {getElementById: () => ({getContext: () => context})};
+const document = {getElementById: () => ({getContext: () => context, style: {}})};
 class Image { width = 300; height = 300; }
 """
         exercise = """
+(async () => {
 softbody3dEl.checked = true;
 neuralModelJson = JSON.stringify({
   schema: 'slice.neural-constitutive/1.0',
@@ -77,7 +79,43 @@ softbody3dEl.checked = false;
 const off = softbodyQuery();
 const encoded = normal.split('neural_model=')[1];
 const decoded = JSON.parse(decodeURIComponent(encoded));
-console.log(JSON.stringify({normal, unity, off, provenance: decoded.provenance}));
+softbody3dEl.checked = true;
+
+const sampleText = JSON.stringify({
+  schema: 'slice.neural-constitutive-samples/1.0',
+  samples: [
+    {input: [0, 0, 0, 0, 0.5, 0], target: [0.7, 1.0, 0.8]},
+    {input: [1, 1, 1, 1, 0.5, 1], target: [1.1, 1.1, 1.1]}
+  ]
+});
+const trained = {
+  schema: 'slice.neural-constitutive/1.0',
+  hidden_weights: [], hidden_biases: [], output_weights: [], output_biases: [],
+  provenance: 'trained fixture',
+  training: {initial_train_loss: 0.2, final_train_loss: 0.1, final_validation_loss: 0.12}
+};
+let posted = null;
+globalThis.fetch = async (url, opts) => {
+  posted = {url, body: opts.body, method: opts.method};
+  return {ok: true, text: async () => JSON.stringify(trained)};
+};
+neuralTrainFileEl.files = [{
+  name: 'my samples.json', size: sampleText.length, text: async () => sampleText
+}];
+await neuralTrainFileEl.onchange();
+const active = JSON.parse(neuralModelJson);
+const queryAfterTraining = softbodyQuery();
+console.log(JSON.stringify({
+  normal, unity, off, provenance: decoded.provenance,
+  trainUrl: posted && posted.url,
+  trainMethod: posted && posted.method,
+  trainSamplesSchema: JSON.parse(posted.body).schema,
+  trainedProvenance: active.provenance,
+  trainedInQuery: decodeURIComponent(queryAfterTraining.split('neural_model=')[1]).includes('trained fixture'),
+  fileCleared: neuralTrainFileEl.value === '',
+  status: neuralModelStatusEl.textContent
+}));
+})().catch(e => { console.error(e.stack || e); process.exit(1); });
 """
         result = subprocess.run(["node", "-"], input=setup + script + exercise,
                                 text=True, capture_output=True, check=True)
@@ -87,3 +125,16 @@ console.log(JSON.stringify({normal, unity, off, provenance: decoded.provenance})
         self.assertNotIn("{", got["normal"])
         self.assertEqual(got["off"], "")
         self.assertEqual(got["provenance"], "viewer unit fixture")
+        self.assertTrue(got["trainUrl"].startswith("/softbody-train?"))
+        self.assertEqual(got["trainMethod"], "POST")
+        self.assertIn("sample_name=my%20samples.json", got["trainUrl"])
+        self.assertIn("base_model=", got["trainUrl"])
+        self.assertIn(
+            "viewer unit fixture",
+            unquote(got["trainUrl"].split("base_model=", 1)[1]),
+        )
+        self.assertEqual(got["trainSamplesSchema"], "slice.neural-constitutive-samples/1.0")
+        self.assertEqual(got["trainedProvenance"], "trained fixture")
+        self.assertTrue(got["trainedInQuery"])
+        self.assertTrue(got["fileCleared"])
+        self.assertIn("trained model", got["status"])

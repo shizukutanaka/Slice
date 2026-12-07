@@ -1043,88 +1043,28 @@ def _cmd_softbody_train(a) -> int:
         print(f"invalid training samples: {e}", file=sys.stderr)
         return 2
     try:
-        train_samples, validation_samples = softbody.split_training_samples(
-            samples, a.validation_fraction, seed=a.seed,
-        )
-    except ValueError as e:
-        print(f"invalid validation split: {e}", file=sys.stderr)
-        return 2
-    try:
         if a.base_model:
-            model = _load_neural_model(a.base_model)
+            base_model = _load_neural_model(a.base_model)
         else:
-            model = softbody.NeuralConstitutiveModel.from_dict(
-                softbody.DEFAULT_MODEL.to_dict()
-            )
+            base_model = None
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2
-
-    sample_provenance = (
-        a.sample_provenance.strip() if a.sample_provenance is not None else ""
-    ) or embedded_provenance or "unspecified"
-    provenance = (
-        f"supervised training in Slice from {os.path.basename(a.samples)} "
-        f"on {len(train_samples)} samples ({a.epochs} epochs, seed {a.seed}); "
-        f"sample provenance: {sample_provenance}"
-    )
-    if len(provenance) > 2000:
-        print("training provenance exceeds 2000 characters; shorten sample provenance", file=sys.stderr)
-        return 2
-
-    base_fingerprint = softbody.neural_model_report(model)["fingerprint_sha256"]
-    initial_train = softbody.training_loss(model, train_samples)
-    initial_validation = (
-        softbody.training_loss(model, validation_samples) if validation_samples else None
-    )
     try:
-        model.train(
-            train_samples,
+        model_doc, report = softbody.train_constitutive_model(
+            samples,
+            embedded_provenance=embedded_provenance,
+            base_model=base_model,
             epochs=a.epochs,
             learning_rate=a.learning_rate,
             seed=a.seed,
+            validation_fraction=a.validation_fraction,
+            sample_provenance_override=a.sample_provenance,
+            source_name=os.path.basename(a.samples),
         )
     except ValueError as e:
         print(f"cannot train neural model: {e}", file=sys.stderr)
         return 2
-    model.provenance = provenance
-    final_train = softbody.training_loss(model, train_samples)
-    final_validation = (
-        softbody.training_loss(model, validation_samples) if validation_samples else None
-    )
-
-    warnings = []
-    if final_train >= initial_train - 1e-12:
-        warnings.append(
-            "training loss did not decrease; check sample quality, epochs, and learning rate"
-        )
-    if (
-        initial_validation is not None
-        and final_validation is not None
-        and final_validation > initial_validation + 1e-12
-        and final_train < initial_train - 1e-12
-    ):
-        warnings.append(
-            "validation loss increased while training loss decreased; possible overfitting"
-        )
-    model_doc = model.to_dict()
-    model_doc["training"] = {
-        "sample_count": len(samples),
-        "train_count": len(train_samples),
-        "validation_count": len(validation_samples),
-        "epochs": a.epochs,
-        "learning_rate": a.learning_rate,
-        "seed": a.seed,
-        "validation_fraction": a.validation_fraction,
-        "initial_train_loss": round(initial_train, 8),
-        "final_train_loss": round(final_train, 8),
-        "initial_validation_loss": (
-            round(initial_validation, 8) if initial_validation is not None else None
-        ),
-        "final_validation_loss": (
-            round(final_validation, 8) if final_validation is not None else None
-        ),
-    }
     try:
         with open(a.output, "w", encoding="utf-8") as f:
             json.dump(model_doc, f, ensure_ascii=False, indent=2)
@@ -1133,33 +1073,6 @@ def _cmd_softbody_train(a) -> int:
         print(f"cannot write neural model {a.output}: {e}", file=sys.stderr)
         return 2
 
-    report = {
-        "schema": "slice.neural-constitutive-training/1.0",
-        "state": "derived",
-        "inputs": list(softbody.INPUT_NAMES),
-        "outputs": list(softbody.OUTPUT_NAMES),
-        "sample_count": len(samples),
-        "train_count": len(train_samples),
-        "validation_count": len(validation_samples),
-        "epochs": a.epochs,
-        "learning_rate": a.learning_rate,
-        "seed": a.seed,
-        "validation_fraction": a.validation_fraction,
-        "initial_train_loss": round(initial_train, 8),
-        "final_train_loss": round(final_train, 8),
-        "initial_validation_loss": (
-            round(initial_validation, 8) if initial_validation is not None else None
-        ),
-        "final_validation_loss": (
-            round(final_validation, 8) if final_validation is not None else None
-        ),
-        "train_loss_reduction": round(initial_train - final_train, 8),
-        "base_fingerprint_sha256": base_fingerprint,
-        "fingerprint_sha256": softbody.neural_model_report(model)["fingerprint_sha256"],
-        "provenance": model.provenance,
-    }
-    if warnings:
-        report["warnings"] = warnings
     print(json.dumps(report, ensure_ascii=False, indent=2))
     print(f"wrote {a.output}", file=sys.stderr)
     return 0

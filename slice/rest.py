@@ -8,6 +8,7 @@
     POST /smpl[?model=..&robust=1]   raw image body -> SMPL-24 theta/beta JSON
     POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1&texture=1&morph_targets=1&softbody=1] -> 3D mesh
     POST /softbody[?model=..&robust=1&settle=0.28&neural_model=<urlencoded-json>] -> neural soft-body simulation JSON
+    POST /softbody-train[?epochs=100&learning_rate=0.02&seed=0&validation_fraction=0.2] -> trained neural constitutive model JSON
     POST /texture3d[?size=256&format=png|json&model=..&robust=1] -> baked UV photo texture
     POST /vrm[?texture=1&texture_size=256&morph_targets=1&posed=0&softbody=1&name=..&model=..&robust=1] -> VRM 1.0 avatar (.vrm)
     POST /anim3d[?format=glb|gltf|bvh|vrma|json&fps=24&smooth=3&lock_feet=1&softbody=1&softbody_basis=12] -> 3D animation
@@ -29,6 +30,7 @@ import hmac
 import io
 import ipaddress
 import json
+import math
 import os
 import re
 import tempfile
@@ -93,17 +95,21 @@ def _is_loopback_host(value: str) -> bool:
     return _is_loopback_hostname(_host_name(value))
 
 
-def _neural_model_from_qs(qs) -> Optional[softbody.NeuralConstitutiveModel]:
-    """Parse an optional URL-encoded neural constitutive model JSON query value."""
-    raw = (qs.get("neural_model") or [None])[0]
-    if raw in (None, ""):
-        return None
+def _neural_model_json_value(raw: str, param: str) -> softbody.NeuralConstitutiveModel:
     if len(raw) > 200_000:
-        raise ValueError("neural_model JSON is too large")
+        raise ValueError(f"{param} JSON is too large")
     try:
         return softbody.NeuralConstitutiveModel.from_dict(json.loads(raw))
     except (TypeError, ValueError, KeyError, json.JSONDecodeError) as e:
-        raise ValueError(f"invalid neural_model JSON: {e}") from None
+        raise ValueError(f"invalid {param} JSON: {e}") from None
+
+
+def _neural_model_from_qs(qs, param: str = "neural_model") -> Optional[softbody.NeuralConstitutiveModel]:
+    """Parse an optional URL-encoded neural constitutive model JSON query value."""
+    raw = (qs.get(param) or [None])[0]
+    if raw in (None, ""):
+        return None
+    return _neural_model_json_value(raw, param)
 
 
 def _is_loopback_origin(value: str) -> bool:
@@ -266,7 +272,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         if url.path not in ("/analyze", "/audit", "/depth", "/smpl", "/mesh",
-                            "/softbody", "/texture3d", "/vrm", "/vrma", "/anim3d", "/unity", "/scene3d"):
+                            "/softbody", "/softbody-train", "/texture3d", "/vrm", "/vrma",
+                            "/anim3d", "/unity", "/scene3d"):
             return self._error(404, "not found")
         meter_key = (self._api_key()
                      if self.metering is not None else None)
@@ -295,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._mesh(raw, qs, model, meter_key)
         if url.path == "/softbody":
             return self._softbody(raw, qs, model, meter_key)
+        if url.path == "/softbody-train":
+            return self._softbody_train(raw, qs, meter_key)
         if url.path == "/texture3d":
             return self._texture3d(raw, qs, model, meter_key)
         if url.path == "/vrm":
@@ -392,6 +401,64 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, str(e))
         res = softbody.simulate_mesh(fit_res, neural_model=neural, settle_seconds=settle)
         return self._json(res, meter_key=meter_key)
+
+    def _softbody_train(self, raw, qs, meter_key=None):
+        """Train a neural constitutive model from a JSON sample document."""
+        try:
+            epochs = int((qs.get("epochs") or [100])[0])
+            learning_rate = float((qs.get("learning_rate") or [0.02])[0])
+            seed = int((qs.get("seed") or [0])[0])
+            validation_fraction = float((qs.get("validation_fraction") or [0.2])[0])
+        except (TypeError, ValueError):
+            return self._error(400, "invalid softbody training parameters")
+        if not 1 <= epochs <= 5000:
+            return self._error(400, "epochs must be between 1 and 5000")
+        if not math.isfinite(learning_rate) or learning_rate <= 0.0 or learning_rate > 1.0:
+            return self._error(400, "learning_rate must be positive, finite, and at most 1")
+        if not math.isfinite(validation_fraction) or not 0.0 <= validation_fraction < 1.0:
+            return self._error(400, "validation_fraction must be in [0, 1)")
+
+        sample_provenance = (qs.get("sample_provenance") or [None])[0]
+        if sample_provenance is not None and len(sample_provenance) > 1600:
+            return self._error(400, "sample_provenance is too long")
+        sample_name = (qs.get("sample_name") or ["REST training samples"])[0]
+        if len(sample_name) > 160:
+            return self._error(400, "sample_name is too long")
+        try:
+            base_model = _neural_model_from_qs(qs, "base_model")
+        except ValueError as e:
+            return self._error(400, str(e))
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            return self._error(400, f"invalid training samples JSON: {e}")
+        try:
+            samples, embedded_provenance = softbody.parse_training_samples(doc)
+        except ValueError as e:
+            return self._error(400, f"invalid training samples: {e}")
+        if len(samples) > 100_000:
+            return self._error(400, "training samples are limited to 100000 rows")
+        if len(samples) * epochs > 2_000_000:
+            return self._error(400, "training work is limited to 2000000 sample-epochs")
+        try:
+            model_doc, report = softbody.train_constitutive_model(
+                samples,
+                embedded_provenance=embedded_provenance,
+                base_model=base_model,
+                epochs=epochs,
+                learning_rate=learning_rate,
+                seed=seed,
+                validation_fraction=validation_fraction,
+                sample_provenance_override=sample_provenance,
+                source_name=sample_name,
+            )
+        except ValueError as e:
+            return self._error(400, f"cannot train neural model: {e}")
+        return self._json(
+            model_doc,
+            headers={"X-Slice-Neural-Model-Fingerprint": report["fingerprint_sha256"]},
+            meter_key=meter_key,
+        )
 
     def _mesh(self, raw, qs, model, meter_key=None):
         fmt = ((qs.get("format") or ["gltf"])[0] or "gltf").lower()

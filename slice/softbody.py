@@ -157,6 +157,118 @@ def split_training_samples(
     return train, val
 
 
+def train_constitutive_model(
+    samples: Sequence[Tuple[Sequence[float], Sequence[float]]],
+    *,
+    embedded_provenance: Optional[str] = None,
+    base_model: Optional["NeuralConstitutiveModel"] = None,
+    epochs: int = 100,
+    learning_rate: float = 0.02,
+    seed: int = 0,
+    validation_fraction: float = 0.2,
+    sample_provenance_override: Optional[str] = None,
+    source_name: str = "training samples",
+) -> Tuple[dict, dict]:
+    """Train a neural constitutive model and return `(model_doc, report)`.
+
+    This is the shared implementation behind the CLI and REST training
+    interfaces. It validates the split, preserves audit metadata in the
+    returned model document, and never mutates `base_model`.
+    """
+    data = [validate_training_sample(sample) for sample in samples]
+    train_samples, validation_samples = split_training_samples(
+        data, validation_fraction, seed=seed,
+    )
+    if base_model is None:
+        model = NeuralConstitutiveModel.from_dict(DEFAULT_MODEL.to_dict())
+    else:
+        model = NeuralConstitutiveModel.from_dict(base_model.to_dict())
+
+    source_label = " ".join(str(source_name).split())[:160] or "training samples"
+    override = (
+        sample_provenance_override.strip()
+        if sample_provenance_override is not None else ""
+    )
+    sample_provenance = override or embedded_provenance or "unspecified"
+    provenance = (
+        f"supervised training in Slice from {source_label} "
+        f"on {len(train_samples)} samples ({epochs} epochs, seed {seed}); "
+        f"sample provenance: {sample_provenance}"
+    )
+    if len(provenance) > 2000:
+        raise ValueError(
+            "training provenance exceeds 2000 characters; shorten sample provenance"
+        )
+
+    base_fingerprint = neural_model_report(model)["fingerprint_sha256"]
+    initial_train = training_loss(model, train_samples)
+    initial_validation = (
+        training_loss(model, validation_samples) if validation_samples else None
+    )
+    model.train(
+        train_samples,
+        epochs=epochs,
+        learning_rate=learning_rate,
+        seed=seed,
+    )
+    model.provenance = provenance
+    final_train = training_loss(model, train_samples)
+    final_validation = (
+        training_loss(model, validation_samples) if validation_samples else None
+    )
+
+    warnings = []
+    if final_train >= initial_train - 1e-12:
+        warnings.append(
+            "training loss did not decrease; check sample quality, epochs, and learning rate"
+        )
+    if (
+        initial_validation is not None
+        and final_validation is not None
+        and final_validation > initial_validation + 1e-12
+        and final_train < initial_train - 1e-12
+    ):
+        warnings.append(
+            "validation loss increased while training loss decreased; possible overfitting"
+        )
+
+    final_fingerprint = neural_model_report(model)["fingerprint_sha256"]
+    training = {
+        "sample_count": len(data),
+        "train_count": len(train_samples),
+        "validation_count": len(validation_samples),
+        "epochs": epochs,
+        "learning_rate": learning_rate,
+        "seed": seed,
+        "validation_fraction": validation_fraction,
+        "initial_train_loss": round(initial_train, 8),
+        "final_train_loss": round(final_train, 8),
+        "initial_validation_loss": (
+            round(initial_validation, 8) if initial_validation is not None else None
+        ),
+        "final_validation_loss": (
+            round(final_validation, 8) if final_validation is not None else None
+        ),
+        "train_loss_reduction": round(initial_train - final_train, 8),
+        "base_fingerprint_sha256": base_fingerprint,
+        "fingerprint_sha256": final_fingerprint,
+    }
+    if warnings:
+        training["warnings"] = list(warnings)
+    model_doc = model.to_dict()
+    model_doc["training"] = training
+
+    report = {
+        "schema": "slice.neural-constitutive-training/1.0",
+        "state": "derived",
+        "inputs": list(INPUT_NAMES),
+        "outputs": list(OUTPUT_NAMES),
+        **training,
+        "provenance": model.provenance,
+    }
+    return model_doc, report
+
+
 def _vadd(a: Vec3, b: Vec3) -> Vec3:
     return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
 

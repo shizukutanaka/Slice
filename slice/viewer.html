@@ -79,6 +79,9 @@
   <label for="neuralModelFile">校正 neural model JSON（任意）</label>
   <input id="neuralModelFile" type="file" accept="application/json,.json" style="width:100%;font-size:11px;margin-top:4px;color:#aaa">
   <div id="neuralModelStatus" style="font-size:11px;color:#888;margin-top:3px">同梱プライアを使用中</div>
+  <label for="neuralTrainFile">校正 samples JSON（選択すると学習）</label>
+  <input id="neuralTrainFile" type="file" accept="application/json,.json" style="width:100%;font-size:11px;margin-top:4px;color:#aaa">
+  <button id="downloadNeuralModel" class="btn-sec" hidden>model JSONを保存</button>
   <button id="clearNeuralModel" class="btn-sec" hidden>同梱プライアに戻す</button>
   <label><input type="checkbox" id="scene3dMode"> 複数人 3D シーン</label>
   <div id="morph3d-ctrl" hidden>
@@ -133,6 +136,8 @@ const useTex3dEl = document.getElementById('useTex3d');
 const softbody3dEl = document.getElementById('softbody3d');
 const neuralModelFileEl = document.getElementById('neuralModelFile');
 const neuralModelStatusEl = document.getElementById('neuralModelStatus');
+const neuralTrainFileEl = document.getElementById('neuralTrainFile');
+const downloadNeuralModelBtn = document.getElementById('downloadNeuralModel');
 const clearNeuralModelBtn = document.getElementById('clearNeuralModel');
 const lockFeet3dEl = document.getElementById('lockFeet3d');
 const scrub3d = document.getElementById('scrub3d');
@@ -140,7 +145,7 @@ const play3dBtn = document.getElementById('play3d');
 let doc = null, img = new Image(), imgURL = null, lastBlob = null;
 let meshData = null, sceneData = null, animClip = null, animFramesB64 = null;
 let morphWeights = {};
-let neuralModelJson = null, neuralModelName = '';
+let neuralModelJson = null, neuralModelName = '', neuralModelActionSeq = 0;
 let animIdx = 0, animPlaying = false, animRaf = 0, animLastTs = 0;
 let viewMode = '2d';
 let yaw = 0.42, pitch = 0.14, zoom = 2.65, dragging = false, lastX = 0, lastY = 0;
@@ -177,45 +182,121 @@ function softbodyQuery(prefix = '&') {
   return `${prefix}softbody=1${model}`;
 }
 
-function setNeuralModelStatus(text, isError = false) {
+function setNeuralModelStatus(text, tone = '') {
   if (!neuralModelStatusEl) return;
   neuralModelStatusEl.textContent = text;
-  neuralModelStatusEl.style.color = isError ? '#ff8a80' : '#888';
+  neuralModelStatusEl.style.color = tone === 'warn' ? '#ffb74d' : (tone ? '#ff8a80' : '#888');
+}
+
+function adoptNeuralModel(parsed, name, label = 'custom model') {
+  neuralModelJson = JSON.stringify(parsed);
+  neuralModelName = name || 'model.json';
+  const cleanProv = parsed.provenance
+    ? String(parsed.provenance).replace(/\s+/g, ' ').slice(0, 120)
+    : '';
+  const prov = cleanProv ? ` — ${cleanProv}` : ' — provenance unspecified';
+  setNeuralModelStatus(`${label}: ${neuralModelName}${prov}`);
+  if (clearNeuralModelBtn) clearNeuralModelBtn.hidden = false;
+  if (downloadNeuralModelBtn) downloadNeuralModelBtn.hidden = false;
+  invalidateSoftbodyResults();
+}
+
+function validTrainingSamplesDoc(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  if (raw.schema && raw.schema !== 'slice.neural-constitutive-samples/1.0') return false;
+  const items = Array.isArray(raw) ? raw : raw.samples;
+  return Array.isArray(items) && items.length > 0;
 }
 
 if (neuralModelFileEl) {
   neuralModelFileEl.onchange = async () => {
+    neuralModelActionSeq++;
     const f = neuralModelFileEl.files && neuralModelFileEl.files[0];
     if (!f) return;
     try {
       if (f.size > 200000) throw new Error('model JSON is too large');
       const parsed = JSON.parse(await f.text());
       if (!validNeuralModelDoc(parsed)) throw new Error('invalid neural constitutive model JSON');
-      neuralModelJson = JSON.stringify(parsed);
-      neuralModelName = f.name || 'model.json';
-      const cleanProv = parsed.provenance
-        ? String(parsed.provenance).replace(/\s+/g, ' ').slice(0, 120)
-        : '';
-      const prov = cleanProv ? ` — ${cleanProv}` : ' — provenance unspecified';
-      setNeuralModelStatus(`custom model: ${neuralModelName}${prov}`);
-      if (clearNeuralModelBtn) clearNeuralModelBtn.hidden = false;
-      invalidateSoftbodyResults();
+      adoptNeuralModel(parsed, f.name || 'model.json');
     } catch (e) {
       neuralModelJson = null;
       neuralModelName = '';
       neuralModelFileEl.value = '';
       setNeuralModelStatus(`model JSON を読み込めません: ${e.message || e} — 同梱プライアを使用`, true);
       if (clearNeuralModelBtn) clearNeuralModelBtn.hidden = true;
+      if (downloadNeuralModelBtn) downloadNeuralModelBtn.hidden = true;
       invalidateSoftbodyResults();
     }
   };
 }
+if (neuralTrainFileEl) {
+  neuralTrainFileEl.onchange = async () => {
+    const seq = ++neuralModelActionSeq;
+    const f = neuralTrainFileEl.files && neuralTrainFileEl.files[0];
+    if (!f) return;
+    neuralTrainFileEl.disabled = true;
+    try {
+      if (f.size > 25 * 1024 * 1024) throw new Error('training samples JSON is too large');
+      const text = await f.text();
+      const samplesDoc = JSON.parse(text);
+      if (!validTrainingSamplesDoc(samplesDoc)) throw new Error('invalid neural training samples JSON');
+      setNeuralModelStatus(`neural model を学習中: ${f.name || 'samples.json'}…`);
+      const base = neuralModelJson ? `&base_model=${encodeURIComponent(neuralModelJson)}` : '';
+      const source = `&sample_name=${encodeURIComponent(f.name || 'training samples')}`;
+      const res = await fetch(
+        `/softbody-train?epochs=100&learning_rate=0.02&validation_fraction=0.2${source}${base}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text },
+      );
+      const outText = await res.text();
+      let trained = null;
+      try { trained = JSON.parse(outText); } catch (_) { /* handled below */ }
+      if (!res.ok) throw new Error((trained && trained.error) || `HTTP ${res.status}`);
+      if (!validNeuralModelDoc(trained)) throw new Error('server returned invalid neural model JSON');
+      if (seq !== neuralModelActionSeq) return;
+      adoptNeuralModel(trained, `trained-${f.name || 'samples.json'}`, 'trained model');
+      const training = trained.training || {};
+      const initial = typeof training.initial_train_loss === 'number' ? training.initial_train_loss : NaN;
+      const final = typeof training.final_train_loss === 'number' ? training.final_train_loss : NaN;
+      const validation = typeof training.final_validation_loss === 'number' ? training.final_validation_loss : NaN;
+      const metrics = Number.isFinite(initial) && Number.isFinite(final)
+        ? ` — train loss ${initial.toFixed(5)}→${final.toFixed(5)}`
+        : '';
+      const valMetrics = Number.isFinite(validation) ? `, validation ${validation.toFixed(5)}` : '';
+      const warning = Array.isArray(training.warnings) && training.warnings.length
+        ? ` — warning: ${String(training.warnings[0]).slice(0, 80)}`
+        : '';
+      setNeuralModelStatus(
+        `trained model: ${neuralModelName}${metrics}${valMetrics}${warning}`,
+        Array.isArray(training.warnings) && training.warnings.length > 0 ? 'warn' : '',
+      );
+    } catch (e) {
+      const kept = neuralModelJson ? '現在のmodelを保持' : '同梱プライアを使用';
+      setNeuralModelStatus(`model を学習できません: ${e.message || e} — ${kept}`, true);
+    } finally {
+      neuralTrainFileEl.value = '';
+      neuralTrainFileEl.disabled = false;
+    }
+  };
+}
+
+if (downloadNeuralModelBtn) {
+  downloadNeuralModelBtn.onclick = () => {
+    if (!neuralModelJson) return;
+    const baseName = neuralModelName || 'neural-model.json';
+    const filename = baseName.toLowerCase().endsWith('.json') ? baseName : `${baseName}.json`;
+    triggerDownload(new Blob([neuralModelJson], { type: 'application/json' }), filename);
+  };
+}
+
 if (clearNeuralModelBtn) {
   clearNeuralModelBtn.onclick = () => {
+    neuralModelActionSeq++;
     neuralModelJson = null;
     neuralModelName = '';
     if (neuralModelFileEl) neuralModelFileEl.value = '';
+    if (neuralTrainFileEl) neuralTrainFileEl.value = '';
     setNeuralModelStatus('同梱プライアを使用中');
+    if (downloadNeuralModelBtn) downloadNeuralModelBtn.hidden = true;
     clearNeuralModelBtn.hidden = true;
     invalidateSoftbodyResults();
   };

@@ -768,6 +768,233 @@ def simulate_clip(
     }
 
 
+def compress_frame_deltas(
+    frame_deltas: Sequence[Sequence[Vec3]],
+    *,
+    max_basis: int = 12,
+    relative_error: float = 0.005,
+) -> Optional[dict]:
+    """Compress per-frame rest-space morph deltas into an orthonormal basis.
+
+    The compressor is deterministic and dependency-free. It forms the small
+    frame-by-frame Gram matrix, extracts dominant eigenvectors by deflated
+    power iteration, and lifts them back into vertex space as an uncentered
+    PCA basis. Zero is the natural no-deformation state, so the data are not
+    mean-centred. Returns None when compression is disabled, the clip is too
+    short to benefit, deformation is numerically zero, the requested quality
+    target cannot be met within the basis limit, or the compressed payload
+    would not be smaller than one target per frame.
+    """
+    try:
+        requested_basis = int(max_basis)
+    except (TypeError, ValueError):
+        raise ValueError("max_basis must be an integer") from None
+    if requested_basis <= 0:
+        return None
+    if requested_basis > 128:
+        raise ValueError("max_basis must be at most 128")
+    frames_in = list(frame_deltas)
+    if not frames_in:
+        raise ValueError("frame_deltas must not be empty")
+    n_frames = len(frames_in)
+    if n_frames <= requested_basis:
+        return None
+    vertex_count = len(frames_in[0])
+    if vertex_count == 0:
+        raise ValueError("frame_deltas must include vertices")
+
+    flats: List[List[float]] = []
+    for fi, rows in enumerate(frames_in):
+        if len(rows) != vertex_count:
+            raise ValueError("all softbody frames must have the same vertex count")
+        flat: List[float] = []
+        for vi, row in enumerate(rows):
+            if len(row) != 3:
+                raise ValueError(f"frame_deltas[{fi}][{vi}] must be a 3D vector")
+            vals = [float(c) for c in row]
+            if any(not math.isfinite(c) for c in vals):
+                raise ValueError("frame_deltas must contain only finite numbers")
+            flat.extend(vals)
+        flats.append(flat)
+
+    dim = vertex_count * 3
+    original_energy = sum(x * x for row in flats for x in row)
+    if original_energy <= 1e-18:
+        return None
+
+    tolerance = max(0.0, float(relative_error))
+    limit = min(requested_basis, n_frames)
+
+    # Gram matrix G = X Xᵀ. For animation export the frame count is much
+    # smaller than the flattened vertex dimension, making this much cheaper
+    # than covariance in vertex space.
+    gram = [[0.0] * n_frames for _ in range(n_frames)]
+    for i in range(n_frames):
+        xi = flats[i]
+        for j in range(i + 1):
+            xj = flats[j]
+            value = sum(xi[k] * xj[k] for k in range(dim))
+            gram[i][j] = value
+            gram[j][i] = value
+
+    work = [row[:] for row in gram]
+    eigenpairs: List[Tuple[float, List[float]]] = []
+    captured_energy = 0.0
+    for b in range(limit):
+        # Deterministic non-axis-aligned initialization avoids pathological
+        # orthogonality while keeping exports reproducible.
+        v = [
+            math.sin((i + 1) * (b + 3) * 12.9898)
+            + 0.35 * math.cos((i + 2) * (b + 5) * 4.1414)
+            for i in range(n_frames)
+        ]
+        for _, q in eigenpairs:
+            dot = sum(v[i] * q[i] for i in range(n_frames))
+            for i in range(n_frames):
+                v[i] -= dot * q[i]
+        norm = math.sqrt(sum(x * x for x in v))
+        if norm <= 1e-14:
+            break
+        v = [x / norm for x in v]
+
+        previous_lambda = 0.0
+        for _iteration in range(160):
+            w = [
+                sum(work[i][j] * v[j] for j in range(n_frames))
+                for i in range(n_frames)
+            ]
+            for _, q in eigenpairs:
+                dot = sum(w[i] * q[i] for i in range(n_frames))
+                for i in range(n_frames):
+                    w[i] -= dot * q[i]
+            norm = math.sqrt(sum(x * x for x in w))
+            if norm <= 1e-14:
+                break
+            v = [x / norm for x in w]
+            rayleigh = 0.0
+            for i in range(n_frames):
+                row_dot = sum(work[i][j] * v[j] for j in range(n_frames))
+                rayleigh += v[i] * row_dot
+            if abs(rayleigh - previous_lambda) <= max(1e-13, abs(rayleigh) * 1e-11):
+                break
+            previous_lambda = rayleigh
+
+        eigenvalue = 0.0
+        for i in range(n_frames):
+            row_dot = sum(work[i][j] * v[j] for j in range(n_frames))
+            eigenvalue += v[i] * row_dot
+        if eigenvalue <= max(1e-14, original_energy * 1e-14):
+            break
+        eigenpairs.append((eigenvalue, v))
+        captured_energy += eigenvalue
+        for i in range(n_frames):
+            vi = v[i]
+            for j in range(n_frames):
+                work[i][j] -= eigenvalue * vi * v[j]
+        if captured_energy / original_energy >= 1.0 - tolerance * tolerance:
+            break
+
+    basis_count = len(eigenpairs)
+    if basis_count == 0:
+        return None
+    original_scalars = n_frames * dim
+    compressed_scalars = basis_count * dim + n_frames * basis_count
+    if compressed_scalars >= original_scalars:
+        return None
+
+    basis_flat: List[List[float]] = []
+    coefficients: List[List[float]] = [[] for _ in range(n_frames)]
+    for eigenvalue, v in eigenpairs:
+        scale = 1.0 / math.sqrt(eigenvalue)
+        unit = [0.0] * dim
+        for fi in range(n_frames):
+            factor = v[fi] * scale
+            row = flats[fi]
+            for k in range(dim):
+                unit[k] += factor * row[k]
+        unit_norm = math.sqrt(sum(x * x for x in unit))
+        if unit_norm <= 1e-14:
+            continue
+        unit = [x / unit_norm for x in unit]
+        # Power iteration and deflation are accurate but not exact in finite
+        # precision. A final Gram-Schmidt pass makes the exported basis truly
+        # orthonormal before coefficients are computed.
+        for prior in basis_flat:
+            dot = sum(unit[k] * prior[k] for k in range(dim))
+            for k in range(dim):
+                unit[k] -= dot * prior[k]
+        unit_norm = math.sqrt(sum(x * x for x in unit))
+        if unit_norm <= 1e-14:
+            continue
+        unit = [x / unit_norm for x in unit]
+        basis_flat.append(unit)
+
+    basis_count = len(basis_flat)
+    if basis_count == 0:
+        return None
+    for fi in range(n_frames):
+        coefficients[fi] = [
+            sum(flats[fi][k] * unit[k] for k in range(dim))
+            for unit in basis_flat
+        ]
+
+    total_residual_energy = 0.0
+    frame_errors: List[float] = []
+    abs_errors: List[float] = []
+    for fi in range(n_frames):
+        res_e = 0.0
+        orig_e = sum(x * x for x in flats[fi])
+        row = []
+        for k in range(dim):
+            reconstructed = sum(
+                coefficients[fi][bi] * basis_flat[bi][k]
+                for bi in range(basis_count)
+            )
+            err = flats[fi][k] - reconstructed
+            row.append(err)
+            res_e += err * err
+        total_residual_energy += res_e
+        frame_errors.append(math.sqrt(res_e / orig_e) if orig_e > 1e-18 else 0.0)
+        for vi in range(vertex_count):
+            dx, dy, dz = row[3 * vi], row[3 * vi + 1], row[3 * vi + 2]
+            abs_errors.append(math.sqrt(dx * dx + dy * dy + dz * dz))
+
+    basis_deltas: List[List[Vec3]] = []
+    for unit in basis_flat:
+        basis_deltas.append([
+            (unit[3 * vi], unit[3 * vi + 1], unit[3 * vi + 2])
+            for vi in range(vertex_count)
+        ])
+
+    compressed_scalars = basis_count * dim + n_frames * basis_count
+    if compressed_scalars >= original_scalars:
+        return None
+    measured_relative_error = math.sqrt(total_residual_energy / original_energy)
+    if measured_relative_error > tolerance + 1e-12:
+        return None
+    ratio = original_scalars / float(compressed_scalars)
+    return {
+        "basis_deltas": basis_deltas,
+        "coefficients": coefficients,
+        "report": {
+            "schema": "slice.softbody.morph-compression/1.0",
+            "method": "uncentered_pca_power_iteration",
+            "frame_count": n_frames,
+            "basis_count": basis_count,
+            "requested_max_basis": requested_basis,
+            "relative_error_target": round(tolerance, 6),
+            "relative_frobenius_error": round(math.sqrt(total_residual_energy / original_energy), 6),
+            "mean_frame_relative_error": round(_mean(frame_errors), 6),
+            "max_frame_relative_error": round(max(frame_errors, default=0.0), 6),
+            "mean_absolute_error_m": round(_mean(abs_errors), 6),
+            "max_absolute_error_m": round(max(abs_errors, default=0.0), 6),
+            "original_scalar_count": original_scalars,
+            "compressed_scalar_count": compressed_scalars,
+            "scalar_compression_ratio": round(ratio, 3),
+        },
+    }
+
+
 def compact_report(result: dict) -> dict:
     """Small JSON-safe provenance summary for embedding in exports."""
     return {

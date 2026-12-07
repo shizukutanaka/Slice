@@ -109,6 +109,16 @@ from . import (human)
 from . import (anim3d, depth, mesh, scene3d, smpl, softbody, unity, vrm, vrma)
 
 
+def _morph_basis_count(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be an integer") from None
+    if not 0 <= value <= 128:
+        raise argparse.ArgumentTypeError("must be between 0 and 128")
+    return value
+
+
 def _cmd_analyze(a) -> int:
     with open(a.image, "rb") as f:
         raw = f.read()
@@ -1074,7 +1084,10 @@ def _cmd_anim3d(a) -> int:
         if not a.output:
             print("--output is required for binary glb format", file=sys.stderr)
             return 2
-        blob = anim3d.export_animated_glb(clip, softbody_result=sb_clip)
+        blob = anim3d.export_animated_glb(
+            clip, softbody_result=sb_clip,
+            softbody_basis=int(getattr(a, "softbody_basis", 12) or 0),
+        )
         with open(a.output, "wb") as f:
             f.write(blob)
         print(f"wrote {a.output} ({len(blob)} bytes, {clip['n_frames']} frames)",
@@ -1102,7 +1115,10 @@ def _cmd_anim3d(a) -> int:
         else:
             print(text, end="")
         return 0
-    text = anim3d.export_animated_gltf(clip, softbody_result=sb_clip)
+    text = anim3d.export_animated_gltf(
+        clip, softbody_result=sb_clip,
+        softbody_basis=int(getattr(a, "softbody_basis", 12) or 0),
+    )
     if a.output:
         with open(a.output, "w", encoding="utf-8") as f:
             f.write(text)
@@ -1128,6 +1144,7 @@ def _cmd_unity(a) -> int:
     res = unity.export_unity_package(
         payload, a.output, fps=a.fps, model=a.model,
         include_softbody=bool(getattr(a, "softbody", False)),
+        softbody_basis=int(getattr(a, "softbody_basis", 12) or 0),
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
@@ -1180,6 +1197,7 @@ def _cmd_scene3d(a) -> int:
                 anim_scene,
                 include_softbody=bool(getattr(a, "softbody", False)),
                 softbody_substeps=int(getattr(a, "softbody_substeps", 4) or 4),
+                softbody_basis=int(getattr(a, "softbody_basis", 12) or 0),
             )
             with open(a.output, "wb") as f:
                 f.write(blob)
@@ -1189,6 +1207,7 @@ def _cmd_scene3d(a) -> int:
             anim_scene,
             include_softbody=bool(getattr(a, "softbody", False)),
             softbody_substeps=int(getattr(a, "softbody_substeps", 4) or 4),
+            softbody_basis=int(getattr(a, "softbody_basis", 12) or 0),
         )
         with open(a.output, "w", encoding="utf-8") as f:
             f.write(text)
@@ -2196,6 +2215,8 @@ def main(argv=None) -> int:
                     help="add continuous neural soft-body vertex animation to glTF/GLB")
     a3.add_argument("--softbody-substeps", type=int, default=4,
                     help="minimum soft-body solver substeps per frame (default 4; solver stays <=1/240s)")
+    a3.add_argument("--softbody-basis", type=_morph_basis_count, default=12,
+                    help="maximum compressed soft-body morph basis count (default 12; 0 keeps exact per-frame targets)")
     a3.add_argument("-o", "--output", help="output file path")
     a3.set_defaults(fn=_cmd_anim3d)
 
@@ -2211,6 +2232,8 @@ def main(argv=None) -> int:
                     help="animation frame rate for multi-frame input (default 24)")
     un.add_argument("--softbody", action="store_true",
                     help="include neural soft-body deformation in GLB/OBJ assets")
+    un.add_argument("--softbody-basis", type=_morph_basis_count, default=12,
+                    help="maximum compressed animated soft-body morph basis count (default 12; 0 exact)")
     un.add_argument("-o", "--output", required=True,
                     help="output directory for the Unity package")
     un.set_defaults(fn=_cmd_unity)
@@ -2239,6 +2262,8 @@ def main(argv=None) -> int:
                     help="include neural soft-body deformation in glTF/GLB/OBJ output")
     s3.add_argument("--softbody-substeps", type=int, default=4,
                     help="minimum animated soft-body solver substeps per frame (default 4)")
+    s3.add_argument("--softbody-basis", type=_morph_basis_count, default=12,
+                    help="maximum compressed animated soft-body morph basis count (default 12; 0 exact)")
     s3.add_argument("--format", choices=("glb", "gltf", "obj", "json"),
                     default="glb")
     s3.add_argument("-o", "--output", default=None,

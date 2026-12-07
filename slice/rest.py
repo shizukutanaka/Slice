@@ -10,10 +10,10 @@
     POST /softbody[?model=..&robust=1&settle=0.28] -> neural soft-body simulation JSON
     POST /texture3d[?size=256&format=png|json&model=..&robust=1] -> baked UV photo texture
     POST /vrm[?texture=1&texture_size=256&morph_targets=1&posed=0&softbody=1&name=..&model=..&robust=1] -> VRM 1.0 avatar (.vrm)
-    POST /anim3d[?format=glb|gltf|bvh|vrma|json&fps=24&smooth=3&lock_feet=1&softbody=1] -> 3D animation
+    POST /anim3d[?format=glb|gltf|bvh|vrma|json&fps=24&smooth=3&lock_feet=1&softbody=1&softbody_basis=12] -> 3D animation
     POST /vrma[?fps=24&smooth=3&lock_feet=1&name=..] -> VRM Animation 1.0 (.vrma)
-    POST /unity[?fps=24&softbody=1&model=..&robust=1] -> Unity Humanoid package (.zip)
-    POST /scene3d[?format=glb|gltf|obj|json&top_k=5&split_touching=1&softbody=1] -> multi-person 3D scene
+    POST /unity[?fps=24&softbody=1&softbody_basis=12&model=..&robust=1] -> Unity Humanoid package (.zip)
+    POST /scene3d[?format=glb|gltf|obj|json&top_k=5&split_touching=1&softbody=1&softbody_basis=12] -> multi-person 3D scene
     GET  /knowledge            list stored knowledge ids
     GET  /knowledge/<id>       one stored document
     GET  /overlay/<id>         PNG overlay (requires ?save=1 at analyze)
@@ -638,10 +638,13 @@ class Handler(BaseHTTPRequestHandler):
         want_sb = bool(qs.get("softbody"))
         try:
             sb_substeps = int((qs.get("softbody_substeps") or [4])[0])
+            sb_basis = int((qs.get("softbody_basis") or [12])[0])
         except ValueError:
-            return self._error(400, "invalid softbody_substeps")
+            return self._error(400, "invalid softbody_substeps or softbody_basis")
         if want_sb and not 1 <= sb_substeps <= 16:
             return self._error(400, "softbody_substeps must be between 1 and 16")
+        if not 0 <= sb_basis <= 128:
+            return self._error(400, "softbody_basis must be between 0 and 128")
         if want_sb and fmt in ("bvh", "vrma"):
             return self._error(400, "softbody vertex deformation is only supported for glb, gltf, and json")
         sb_clip = (
@@ -698,13 +701,17 @@ class Handler(BaseHTTPRequestHandler):
                 meter_key=meter_key,
             )
         if fmt == "gltf":
-            text = anim3d.export_animated_gltf(clip, softbody_result=sb_clip)
+            text = anim3d.export_animated_gltf(
+                clip, softbody_result=sb_clip, softbody_basis=sb_basis,
+            )
             return self._bytes(
                 text.encode("utf-8"), "model/gltf+json; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="slice_motion.gltf"'},
                 meter_key=meter_key,
             )
-        blob = anim3d.export_animated_glb(clip, softbody_result=sb_clip)
+        blob = anim3d.export_animated_glb(
+            clip, softbody_result=sb_clip, softbody_basis=sb_basis,
+        )
         return self._bytes(
             blob, "model/gltf-binary",
             headers={"Content-Disposition": 'attachment; filename="slice_motion.glb"'},
@@ -729,11 +736,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, "invalid fps parameter")
             payload = skel
 
+        try:
+            sb_basis = int((qs.get("softbody_basis") or [12])[0])
+        except ValueError:
+            return self._error(400, "invalid softbody_basis")
+        if not 0 <= sb_basis <= 128:
+            return self._error(400, "softbody_basis must be between 0 and 128")
+
         buf = io.BytesIO()
         with tempfile.TemporaryDirectory() as td:
             unity.export_unity_package(
                 payload, td, fps=fps, model=model,
                 include_softbody=bool(qs.get("softbody")),
+                softbody_basis=sb_basis,
             )
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 for root, _, files in os.walk(td):
@@ -761,10 +776,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "top_k must be 1..16 and min_separation >= 0")
         try:
             sb_substeps = int((qs.get("softbody_substeps") or [4])[0])
+            sb_basis = int((qs.get("softbody_basis") or [12])[0])
         except ValueError:
-            return self._error(400, "invalid softbody_substeps")
+            return self._error(400, "invalid softbody_substeps or softbody_basis")
         if not 1 <= sb_substeps <= 16:
             return self._error(400, "softbody_substeps must be between 1 and 16")
+        if not 0 <= sb_basis <= 128:
+            return self._error(400, "softbody_basis must be between 0 and 128")
         want_sb = bool(qs.get("softbody"))
 
         est = (pipeline.ROBUST_ESTIMATOR if qs.get("robust")
@@ -821,6 +839,7 @@ class Handler(BaseHTTPRequestHandler):
                     anim_scene,
                     include_softbody=want_sb,
                     softbody_substeps=sb_substeps,
+                    softbody_basis=sb_basis,
                 )
                 return self._bytes(
                     text.encode("utf-8"), "model/gltf+json; charset=utf-8",
@@ -831,6 +850,7 @@ class Handler(BaseHTTPRequestHandler):
                 anim_scene,
                 include_softbody=want_sb,
                 softbody_substeps=sb_substeps,
+                softbody_basis=sb_basis,
             )
             return self._bytes(
                 blob, "model/gltf-binary",

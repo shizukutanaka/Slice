@@ -112,7 +112,9 @@ Unity での読み込みは未検証。
    メッシュ辺バネ・重力・床接触・骨格アンカーを持つ soft-body solver と、
    ひずみ/速度/部位特徴から stiffness・damping・inertia を変調する小さな
    ニューラルネットワークを実装。静的メッシュは glTF morph target、
-   アニメーションはフレーム別 morph target の `weights` トラックとして出力できる。
+   アニメーションは morph `weights` トラックとして出力できる。長尺アニメーションは
+   フレーム別ターゲット列を uncentered PCA basis と係数ウェイトへ圧縮し、
+   GLB サイズと誤差を `morph_compression` メタデータで開示する。
    詳細は `docs/SOFTBODY.md`。
 6. **Unity Humanoid ブリッジ（`slice/unity.py`）** — SMPL-24 から Unity `HumanTrait.BoneName`
    （22 ボーン）への対応表、Z反転座標変換、`HumanDescription` JSON、および

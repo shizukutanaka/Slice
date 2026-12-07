@@ -15,7 +15,13 @@
 4. **時間積分** — semi-implicit Euler。床非侵入、摩擦減衰、最大変位制約を持つ。
 5. **glTF 出力** — 変位を逆スキニングして bind/rest 空間の morph target に変換する。
    静的メッシュでは `NeuralSoftBody` ターゲットに重み 1 を設定し、
-   アニメーションではフレームごとのターゲットを `weights` トラックで補間する。
+   アニメーションでは morph 変位を `weights` トラックで時間補間する。
+6. **適応 morph basis** — 長いアニメーションではフレーム別ターゲット列を、
+   中心化しない PCA（deflated power iteration）による少数の直行基底へ圧縮する。
+   これにより GLB の頂点アニメーションペイロードを大幅に減らし、誤差は
+   `morph_compression` report に max/mean の絶対誤差メートルで開示する。
+   basis上限内で既定の Frobenius 誤差 0.5% を満たせない場合は圧縮せず、
+   exact target へ自動で戻る。
 
 入力特徴と出力名は `slice.softbody.INPUT_NAMES` / `OUTPUT_NAMES` に固定されている。
 同梱ネットワークは人体組織の実測で学習したものではなく、決定的な構成プライアである。
@@ -49,6 +55,10 @@ obj_text = mesh.export_obj(fit, softbody_result=sb)
 したがって骨格加速度に対する遅れ・追い越し・減衰する揺れが出る。
 `anim3d.export_animated_gltf(clip, softbody_result=sb_clip)` は各フレームの
 `rest_deltas` を morph target にし、`weights` アニメーションで時間補間する。
+フレーム数が `softbody_basis`（既定12）を超える長いクリップでは、品質目標を満たす範囲で
+フレーム変位列を直行する `SoftBodyBasis0..N` morph target とフレームごとの係数ウェイトへ圧縮する。
+短いクリップ、圧縮が有益でない場合、品質目標を満たせない場合はフレーム数と同じ exact target を保持し、
+`softbody_basis=0` でも圧縮を無効化できる。
 
 ## CLI
 
@@ -61,6 +71,8 @@ python3 -m slice mesh person.png --softbody --format glb -o body.glb
 
 # 連続した軟体アニメーション
 python3 -m slice anim3d f1.png f2.png f3.png --softbody --format glb -o motion.glb
+# 長いクリップの morph payload を basis 8 まで圧縮（既定12、0 は exact）
+python3 -m slice anim3d f*.png --softbody --softbody-basis 8 --format glb -o motion.glb
 
 # 複数人シーン / VRM / Unity パッケージ
 python3 -m slice scene3d group.png --softbody --format glb -o scene.glb
@@ -74,10 +86,10 @@ python3 -m slice unity person.png --softbody -o unity_pkg/
 |---|---|
 | `POST /softbody?settle=0.28` | 静的シミュレーション JSON を返す |
 | `POST /mesh?...&softbody=1` | JSON 頂点・OBJ 頂点・glTF/GLB morph target に適用 |
-| `POST /anim3d?...&softbody=1` | JSON フレーム頂点と glTF/GLB morph-weight アニメーションに適用 |
-| `POST /scene3d?...&softbody=1` | 複数人メッシュごとの morph target / OBJ / JSON 頂点に適用 |
+| `POST /anim3d?...&softbody=1&softbody_basis=12` | JSON フレーム頂点と glTF/GLB morph-weight アニメーションに適用。長尺 glTF/GLB は basis圧縮、JSON は exact |
+| `POST /scene3d?...&softbody=1&softbody_basis=12` | 複数人メッシュごとの morph target / OBJ / JSON 頂点に適用。長尺 animated scene は basis圧縮 |
 | `POST /vrm?...&softbody=1` | VRM avatar に `NeuralSoftBody` morph target を追加 |
-| `POST /unity?...&softbody=1` | Unity package の GLB/OBJ に適用し `neural_softbody.json` を同梱 |
+| `POST /unity?...&softbody=1&softbody_basis=12` | Unity package の GLB/OBJ に適用し `neural_softbody.json` を同梱 |
 | ビューア「神経軟体物理」 | 3D プレビューと GLB/glTF/OBJ ダウンロードに適用 |
 
 ## 誠実性契約
@@ -93,6 +105,9 @@ metric scene や foot-lock 平面が分かる経路ではその平面を明示�
 
 - 既定の質点・バネ係数は安定性と cm 未満〜数 cm 程度の見た目の変形を優先する。
 - 時間刻みは常に 1/240s 以下へ自動細分化される。`substeps_per_frame` は最小分割数で、大きな加速や長いアニメーションでは増やす。
+- アニメーション morph compression は既定で有効だが近似である。`morph_compression` の
+  `relative_error_target` / `relative_frobenius_error`、`mean_absolute_error_m`、`max_absolute_error_m`、
+  `scalar_compression_ratio` を確認し、厳密なフレーム別変位が必要なら basis 0 を使う。
 - morph target は重み付き回転ブレンドの逆行列で bind 空間へ戻す。
   通常の LBS 重みでは近似誤差は小さいが、相反する回転を強く混ぜる外部メッシュでは
   逆行列が特異に近づき得る。その場合は変位を 0 に落とし、捏造した変形を出さない。

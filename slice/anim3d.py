@@ -338,6 +338,7 @@ def to_animated_gltf(
     name: str = "SliceAnimatedBody",
     clip_name: str = "SliceMotion",
     softbody_result: Optional[dict] = None,
+    softbody_basis: int = 12,
 ) -> dict:
     """Build a self-contained animated skinned glTF 2.0 document with `animations[0]`."""
     frames = clip["frames"]
@@ -350,20 +351,38 @@ def to_animated_gltf(
 
     softbody_targets: List[dict] = []
     softbody_report = None
+    softbody_weight_rows: Optional[List[List[float]]] = None
     if softbody_result is not None:
+        from . import softbody as softbody_mod
+
         sb_frames = softbody_result.get("frames") or []
         if len(sb_frames) != len(frames):
             raise ValueError("softbody frame count must match clip frame count")
         for sb_fr in sb_frames:
             if len(sb_fr.get("rest_deltas") or ()) == 0:
                 raise ValueError("softbody frames must include rest_deltas")
-            softbody_targets.append({
-                "name": f"SoftBodyFrame{sb_fr['frame']}",
-                "deltas": sb_fr["rest_deltas"],
-                "weight": 0.0,
-            })
-        from . import softbody as softbody_mod
+        compression = softbody_mod.compress_frame_deltas(
+            [sb_fr["rest_deltas"] for sb_fr in sb_frames],
+            max_basis=softbody_basis,
+        )
+        if compression is not None:
+            for bi, deltas in enumerate(compression["basis_deltas"]):
+                softbody_targets.append({
+                    "name": f"SoftBodyBasis{bi}",
+                    "deltas": deltas,
+                    "weight": 0.0,
+                })
+            softbody_weight_rows = compression["coefficients"]
+        else:
+            for sb_fr in sb_frames:
+                softbody_targets.append({
+                    "name": f"SoftBodyFrame{sb_fr['frame']}",
+                    "deltas": sb_fr["rest_deltas"],
+                    "weight": 0.0,
+                })
         softbody_report = softbody_mod.compact_report(softbody_result)
+        if compression is not None:
+            softbody_report["morph_compression"] = compression["report"]
 
     doc = mesh.to_skinned_gltf(
         clip["first_fit"],
@@ -441,15 +460,23 @@ def to_animated_gltf(
         samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_q})
         channels.append({"sampler": s_idx, "target": {"node": j, "path": "rotation"}})
 
-    # Optional neural soft-body vertex animation. One morph target per clip
-    # frame is driven by a one-hot weights track; LINEAR interpolation between
-    # adjacent keys blends the simulated states in time.
+    # Optional neural soft-body vertex animation. Short clips keep one exact
+    # morph target per frame; suitable longer clips use an orthonormal low-rank
+    # basis whose coefficients are animated through the same glTF weights channel.
     if softbody_targets:
         weight_vals: List[float] = []
         n_targets = len(softbody_targets)
-        for fi in range(len(frames)):
-            for ti in range(n_targets):
-                weight_vals.append(1.0 if fi == ti else 0.0)
+        if softbody_weight_rows is not None:
+            if len(softbody_weight_rows) != len(frames):
+                raise ValueError("softbody compression coefficient count must match clip frames")
+            for row in softbody_weight_rows:
+                if len(row) != n_targets:
+                    raise ValueError("softbody compression coefficient width must match morph targets")
+                weight_vals.extend(float(v) for v in row)
+        else:
+            for fi in range(len(frames)):
+                for ti in range(n_targets):
+                    weight_vals.append(1.0 if fi == ti else 0.0)
         bv_w = _append_view(struct.pack(f"<{len(weight_vals)}f", *weight_vals))
         acc_w = len(accessors)
         accessors.append({
@@ -457,8 +484,8 @@ def to_animated_gltf(
             "componentType": 5126,
             "count": len(weight_vals),
             "type": "SCALAR",
-            "min": [0.0],
-            "max": [1.0],
+            "min": [min(weight_vals, default=0.0)],
+            "max": [max(weight_vals, default=0.0)],
         })
         s_w = len(samplers)
         samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_w})
@@ -495,11 +522,12 @@ def export_animated_gltf(
     name: str = "SliceAnimatedBody",
     clip_name: str = "SliceMotion",
     softbody_result: Optional[dict] = None,
+    softbody_basis: int = 12,
 ) -> str:
     """Animated skinned glTF 2.0 JSON string."""
     doc = to_animated_gltf(
         clip, mesh_data=mesh_data, template=template, name=name, clip_name=clip_name,
-        softbody_result=softbody_result,
+        softbody_result=softbody_result, softbody_basis=softbody_basis,
     )
     return json.dumps(doc, indent=2)
 
@@ -512,11 +540,12 @@ def export_animated_glb(
     name: str = "SliceAnimatedBody",
     clip_name: str = "SliceMotion",
     softbody_result: Optional[dict] = None,
+    softbody_basis: int = 12,
 ) -> bytes:
     """Animated skinned binary glTF 2.0 (.glb) container."""
     doc = to_animated_gltf(
         clip, mesh_data=mesh_data, template=template, name=name, clip_name=clip_name,
-        softbody_result=softbody_result,
+        softbody_result=softbody_result, softbody_basis=softbody_basis,
     )
     return mesh.pack_glb(doc)
 

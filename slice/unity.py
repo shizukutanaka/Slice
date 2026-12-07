@@ -243,7 +243,8 @@ def _unity_readme(has_animation: bool) -> str:
         f"{anim_line}"
         "- `figure_skinned.obj` — posed static mesh (imports natively into Unity with no packages).\n"
         "- `slice_humanoid.json` — Unity `HumanDescription` mapping (22 SMPL-24 -> Humanoid bones, Z-flipped).\n"
-        "- `Editor/SliceHumanoidPostprocessor.cs` — Unity Editor `AssetPostprocessor` auto-configuring Humanoid Avatar.\n\n"
+        "- `Editor/SliceHumanoidPostprocessor.cs` — Unity Editor `AssetPostprocessor` auto-configuring Humanoid Avatar.\n"
+        "- `neural_softbody.json` — optional neural soft-body provenance plus morph-compression error/payload report.\n\n"
         "## Quick Import in Unity\n"
         "1. Install **glTFast** (`com.unity.cloud.gltfast`) via Unity Package Manager for `.glb` skinning/animation,\n"
         "   or drop `figure_skinned.obj` directly into `Assets/Slice/` with zero extra packages.\n"
@@ -266,6 +267,7 @@ def export_unity_package(
     model: Optional[str] = None,
     iterations: int = 10,
     include_softbody: bool = False,
+    softbody_basis: int = 12,
 ) -> dict:
     """Export a complete Unity-ready asset folder for a Skeleton or Skeleton sequence."""
     os.makedirs(out_dir, exist_ok=True)
@@ -273,6 +275,7 @@ def export_unity_package(
     os.makedirs(editor_dir, exist_ok=True)
 
     is_seq = not isinstance(skel_or_seq, Skeleton)
+    animated_compression_report = None
     if is_seq:
         seq = list(skel_or_seq)
         if not seq:
@@ -281,9 +284,16 @@ def export_unity_package(
             seq, fps=fps, template=template, model=model, iterations=iterations,
         )
         sb_clip = softbody.simulate_clip(clip, template=template) if include_softbody else None
-        glb_bytes = anim3d.export_animated_glb(
-            clip, template=template, name=name, softbody_result=sb_clip
+        gltf_doc = anim3d.to_animated_gltf(
+            clip, template=template, name=name, softbody_result=sb_clip,
+            softbody_basis=softbody_basis,
         )
+        glb_bytes = mesh.pack_glb(gltf_doc)
+        if sb_clip is not None:
+            animated_compression_report = (
+                gltf_doc.get("asset", {}).get("extras", {})
+                .get("softbody", {}).get("morph_compression")
+            )
         sb_first = None
         if sb_clip is not None:
             # OBJ is a static first-frame snapshot; use the same simulated state
@@ -348,6 +358,8 @@ def export_unity_package(
     if include_softbody:
         softbody_path = os.path.join(out_dir, "neural_softbody.json")
         report = softbody.compact_report(sb_clip if is_seq else sb_res)
+        if animated_compression_report is not None:
+            report["morph_compression"] = animated_compression_report
         with open(softbody_path, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
 

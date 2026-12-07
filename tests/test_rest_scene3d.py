@@ -7,9 +7,10 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from slice import bitmap, evaluate, knowledge, rest
+from slice import bitmap, evaluate, knowledge, rest, softbody
 
 
 def _make_two_person_png() -> bytes:
@@ -82,13 +83,23 @@ class TestRestScene3D(unittest.TestCase):
             self.assertEqual(len(p["joints_3d"]), 24)
 
     def test_scene3d_softbody_json_and_gltf(self):
-        code, _, raw = self._post("/scene3d?format=json&softbody=1", self.png_two)
+        raw_model = softbody.DEFAULT_MODEL.to_dict()
+        raw_model["output_biases"][0] += 0.12
+        raw_model["provenance"] = "scene REST calibration fixture"
+        neural_q = quote(json.dumps(raw_model, separators=(",", ":")), safe="")
+        code, _, raw = self._post(
+            f"/scene3d?format=json&softbody=1&neural_model={neural_q}", self.png_two,
+        )
         self.assertEqual(code, 200)
         doc = json.loads(raw.decode("utf-8"))
         self.assertEqual(len(doc["people"]), 2)
         for person in doc["people"]:
             self.assertEqual(person["softbody"]["schema"], "slice.softbody/1.0")
             self.assertGreater(person["softbody"]["diagnostics"]["max_displacement_m"], 0.0)
+            self.assertEqual(
+                person["softbody"]["neural_model"]["provenance"],
+                "scene REST calibration fixture",
+            )
 
         code, _, raw_gltf = self._post("/scene3d?format=gltf&softbody=1", self.png_two)
         self.assertEqual(code, 200)

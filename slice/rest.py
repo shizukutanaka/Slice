@@ -7,13 +7,15 @@
     POST /depth[?model=..&robust=1]  raw image body -> monocular 3D depth JSON
     POST /smpl[?model=..&robust=1]   raw image body -> SMPL-24 theta/beta JSON
     POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1&texture=1&morph_targets=1&softbody=1] -> 3D mesh
-    POST /softbody[?model=..&robust=1&settle=0.28] -> neural soft-body simulation JSON
+    POST /softbody[?model=..&robust=1&settle=0.28&neural_model=<urlencoded-json>] -> neural soft-body simulation JSON
     POST /texture3d[?size=256&format=png|json&model=..&robust=1] -> baked UV photo texture
     POST /vrm[?texture=1&texture_size=256&morph_targets=1&posed=0&softbody=1&name=..&model=..&robust=1] -> VRM 1.0 avatar (.vrm)
     POST /anim3d[?format=glb|gltf|bvh|vrma|json&fps=24&smooth=3&lock_feet=1&softbody=1&softbody_basis=12] -> 3D animation
     POST /vrma[?fps=24&smooth=3&lock_feet=1&name=..] -> VRM Animation 1.0 (.vrma)
     POST /unity[?fps=24&softbody=1&softbody_basis=12&model=..&robust=1] -> Unity Humanoid package (.zip)
     POST /scene3d[?format=glb|gltf|obj|json&top_k=5&split_touching=1&softbody=1&softbody_basis=12] -> multi-person 3D scene
+
+Soft-body endpoints also accept neural_model=<urlencoded slice.neural-constitutive JSON>.
     GET  /knowledge            list stored knowledge ids
     GET  /knowledge/<id>       one stored document
     GET  /overlay/<id>         PNG overlay (requires ?save=1 at analyze)
@@ -89,6 +91,19 @@ def _is_loopback_hostname(name: Optional[str]) -> bool:
 
 def _is_loopback_host(value: str) -> bool:
     return _is_loopback_hostname(_host_name(value))
+
+
+def _neural_model_from_qs(qs) -> Optional[softbody.NeuralConstitutiveModel]:
+    """Parse an optional URL-encoded neural constitutive model JSON query value."""
+    raw = (qs.get("neural_model") or [None])[0]
+    if raw in (None, ""):
+        return None
+    if len(raw) > 200_000:
+        raise ValueError("neural_model JSON is too large")
+    try:
+        return softbody.NeuralConstitutiveModel.from_dict(json.loads(raw))
+    except (TypeError, ValueError, KeyError, json.JSONDecodeError) as e:
+        raise ValueError(f"invalid neural_model JSON: {e}") from None
 
 
 def _is_loopback_origin(value: str) -> bool:
@@ -371,7 +386,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         d_res = depth.estimate(skel, model=model)
         fit_res = smpl.fit(skel, depth_result=d_res, model=model)
-        res = softbody.simulate_mesh(fit_res, settle_seconds=settle)
+        try:
+            neural = _neural_model_from_qs(qs)
+        except ValueError as e:
+            return self._error(400, str(e))
+        res = softbody.simulate_mesh(fit_res, neural_model=neural, settle_seconds=settle)
         return self._json(res, meter_key=meter_key)
 
     def _mesh(self, raw, qs, model, meter_key=None):
@@ -390,7 +409,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "invalid softbody_settle")
         if want_sb and (sb_settle <= 0 or sb_settle > 5.0):
             return self._error(400, "softbody_settle must be in (0, 5] seconds")
-        sb_res = softbody.simulate_mesh(fit_res, settle_seconds=sb_settle) if want_sb else None
+        neural = None
+        if want_sb:
+            try:
+                neural = _neural_model_from_qs(qs)
+            except ValueError as e:
+                return self._error(400, str(e))
+        sb_res = (
+            softbody.simulate_mesh(fit_res, neural_model=neural, settle_seconds=sb_settle)
+            if want_sb else None
+        )
         sb_report = softbody.compact_report(sb_res) if sb_res is not None else None
         sb_targets = ([{
             "name": "NeuralSoftBody",
@@ -548,6 +576,12 @@ class Handler(BaseHTTPRequestHandler):
         inc_morph = (qs.get("morph_targets") or ["1"])[0] not in ("0", "false", "False")
         posed = (qs.get("posed") or ["0"])[0] in ("1", "true", "True")
         name = (qs.get("name") or ["SliceAvatar"])[0] or "SliceAvatar"
+        neural = None
+        if bool(qs.get("softbody")):
+            try:
+                neural = _neural_model_from_qs(qs)
+            except ValueError as e:
+                return self._error(400, str(e))
         try:
             blob = vrm.export_vrm_from_image(
                 bmp,
@@ -560,6 +594,7 @@ class Handler(BaseHTTPRequestHandler):
                 include_morph_targets=inc_morph,
                 rest_pose=not posed,
                 include_softbody=bool(qs.get("softbody")),
+                neural_model=neural,
             )
         except ValueError as e:
             return self._error(400, str(e))
@@ -647,8 +682,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "softbody_basis must be between 0 and 128")
         if want_sb and fmt in ("bvh", "vrma"):
             return self._error(400, "softbody vertex deformation is only supported for glb, gltf, and json")
+        neural = None
+        if want_sb:
+            try:
+                neural = _neural_model_from_qs(qs)
+            except ValueError as e:
+                return self._error(400, str(e))
         sb_clip = (
-            softbody.simulate_clip(clip, substeps_per_frame=sb_substeps)
+            softbody.simulate_clip(
+                clip, neural_model=neural, substeps_per_frame=sb_substeps,
+            )
             if want_sb else None
         )
         if fmt == "json":
@@ -743,12 +786,19 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 <= sb_basis <= 128:
             return self._error(400, "softbody_basis must be between 0 and 128")
 
+        neural = None
+        if bool(qs.get("softbody")):
+            try:
+                neural = _neural_model_from_qs(qs)
+            except ValueError as e:
+                return self._error(400, str(e))
         buf = io.BytesIO()
         with tempfile.TemporaryDirectory() as td:
             unity.export_unity_package(
                 payload, td, fps=fps, model=model,
                 include_softbody=bool(qs.get("softbody")),
                 softbody_basis=sb_basis,
+                neural_model=neural,
             )
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 for root, _, files in os.walk(td):
@@ -784,6 +834,12 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 <= sb_basis <= 128:
             return self._error(400, "softbody_basis must be between 0 and 128")
         want_sb = bool(qs.get("softbody"))
+        neural = None
+        if want_sb:
+            try:
+                neural = _neural_model_from_qs(qs)
+            except ValueError as e:
+                return self._error(400, str(e))
 
         est = (pipeline.ROBUST_ESTIMATOR if qs.get("robust")
                else pipeline.ESTIMATOR)
@@ -840,6 +896,7 @@ class Handler(BaseHTTPRequestHandler):
                     include_softbody=want_sb,
                     softbody_substeps=sb_substeps,
                     softbody_basis=sb_basis,
+                    neural_model=neural,
                 )
                 return self._bytes(
                     text.encode("utf-8"), "model/gltf+json; charset=utf-8",
@@ -851,6 +908,7 @@ class Handler(BaseHTTPRequestHandler):
                 include_softbody=want_sb,
                 softbody_substeps=sb_substeps,
                 softbody_basis=sb_basis,
+                neural_model=neural,
             )
             return self._bytes(
                 blob, "model/gltf-binary",
@@ -883,7 +941,7 @@ class Handler(BaseHTTPRequestHandler):
                 posed = mesh.skin_mesh(rest_mesh, fk)
                 sb_res = None
                 if want_sb:
-                    sb_res = softbody.simulate_mesh(fit_res)
+                    sb_res = softbody.simulate_mesh(fit_res, neural_model=neural)
                     posed = dict(posed)
                     posed["vertices"] = [tuple(map(float, v)) for v in sb_res["vertices"]]
                 rgba = palette[idx % len(palette)]
@@ -914,20 +972,20 @@ class Handler(BaseHTTPRequestHandler):
             }
             return self._json(payload, meter_key=meter_key)
         if fmt == "obj":
-            text = scene3d.export_scene_obj(scene, include_softbody=want_sb)
+            text = scene3d.export_scene_obj(scene, include_softbody=want_sb, neural_model=neural)
             return self._bytes(
                 text.encode("utf-8"), "text/plain; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="slice_scene.obj"'},
                 meter_key=meter_key,
             )
         if fmt == "gltf":
-            text = scene3d.export_scene_gltf(scene, include_softbody=want_sb)
+            text = scene3d.export_scene_gltf(scene, include_softbody=want_sb, neural_model=neural)
             return self._bytes(
                 text.encode("utf-8"), "model/gltf+json; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="slice_scene.gltf"'},
                 meter_key=meter_key,
             )
-        blob = scene3d.export_scene_glb(scene, include_softbody=want_sb)
+        blob = scene3d.export_scene_glb(scene, include_softbody=want_sb, neural_model=neural)
         return self._bytes(
             blob, "model/gltf-binary",
             headers={"Content-Disposition": 'attachment; filename="slice_scene.glb"'},

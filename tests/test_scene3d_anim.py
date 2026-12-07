@@ -13,7 +13,7 @@ from http.server import ThreadingHTTPServer
 from urllib.request import Request, urlopen
 
 from slice import __main__ as cli
-from slice import anim3d, bitmap, evaluate, knowledge, pipeline, rest, scene3d
+from slice import anim3d, bitmap, evaluate, knowledge, pipeline, rest, scene3d, softbody
 
 
 def _composite_two_people(pose_a: str, pose_b: str) -> bitmap.Bitmap:
@@ -78,8 +78,13 @@ class TestFootLockAndAnimatedScene3D(unittest.TestCase):
         anim_scene = scene3d.reconstruct_animated_scene(
             self.two_frames_skels, fps=12.0, smooth_window=3, lock_feet=True
         )
+        raw_model = softbody.DEFAULT_MODEL.to_dict()
+        raw_model["output_biases"][0] += 0.12
+        raw_model["provenance"] = "animated scene calibration fixture"
+        neural = softbody.NeuralConstitutiveModel.from_dict(raw_model)
         doc = scene3d.to_animated_scene_gltf(
-            anim_scene, include_softbody=True, softbody_substeps=1
+            anim_scene, include_softbody=True, softbody_substeps=1,
+            neural_model=neural,
         )
         self.assertEqual(len(doc["meshes"]), 2)
         for mesh_doc in doc["meshes"]:
@@ -93,6 +98,12 @@ class TestFootLockAndAnimatedScene3D(unittest.TestCase):
             if ch["target"]["path"] == "weights"
         ]
         self.assertEqual(len(weight_channels), 2)
+        reports = doc["asset"]["extras"]["neural_softbody"]
+        self.assertEqual(len(reports), 2)
+        self.assertTrue(all(
+            r["neural_model"]["provenance"] == "animated scene calibration fixture"
+            for r in reports
+        ))
 
     def test_reconstruct_animated_scene_tracks_swapped_order(self):
         # Deliberately reverse frame 1's detection order to test track identity persistence.

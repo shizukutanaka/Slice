@@ -10,9 +10,10 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+from urllib.parse import quote
 from http.server import ThreadingHTTPServer
 
-from slice import bitmap, depth, evaluate, knowledge, pipeline, rest, smpl, vrm
+from slice import bitmap, depth, evaluate, knowledge, pipeline, rest, smpl, softbody, vrm
 
 
 def _colorized_bmp() -> bitmap.Bitmap:
@@ -84,8 +85,13 @@ class TestVrm1Export(unittest.TestCase):
         self.assertEqual(len(ext["firstPerson"]["meshAnnotations"]), 1)
 
     def test_vrm_can_carry_neural_softbody_morph_target(self):
+        raw_model = softbody.DEFAULT_MODEL.to_dict()
+        raw_model["output_biases"][0] += 0.12
+        raw_model["provenance"] = "vrm unit-test calibration fixture"
+        neural = softbody.NeuralConstitutiveModel.from_dict(raw_model)
         doc = vrm.to_vrm_gltf(
-            self.fit_res, include_softbody=True, softbody_settle=0.05
+            self.fit_res, include_softbody=True, softbody_settle=0.05,
+            neural_model=neural,
         )
         prim = doc["meshes"][0]["primitives"][0]
         self.assertEqual(len(prim["targets"]), 6)
@@ -94,6 +100,10 @@ class TestVrm1Export(unittest.TestCase):
         self.assertEqual(
             doc["asset"]["extras"]["neural_softbody"]["schema"],
             "slice.softbody/1.0",
+        )
+        self.assertEqual(
+            doc["asset"]["extras"]["neural_softbody"]["neural_model"]["provenance"],
+            "vrm unit-test calibration fixture",
         )
 
     def test_export_vrm_from_image_and_rest_and_cli(self):
@@ -110,9 +120,13 @@ class TestVrm1Export(unittest.TestCase):
         self.assertEqual(len(gdoc["images"]), 1)
         self.assertEqual(len(gdoc["meshes"][0]["primitives"][0]["targets"]), 5)
 
-        # REST POST /vrm
+        # REST POST /vrm with an external constitutive model supplied as URL-encoded JSON.
+        raw_model = softbody.DEFAULT_MODEL.to_dict()
+        raw_model["output_biases"][0] += 0.12
+        raw_model["provenance"] = "vrm REST calibration fixture"
+        neural_q = quote(json.dumps(raw_model, separators=(",", ":")), safe="")
         req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/vrm?texture=1&texture_size=128&morph_targets=1&name=WebAvatar&softbody=1",
+            f"http://127.0.0.1:{self.port}/vrm?texture=1&texture_size=128&morph_targets=1&name=WebAvatar&softbody=1&neural_model={neural_q}",
             data=self.png, method="POST",
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -125,6 +139,10 @@ class TestVrm1Export(unittest.TestCase):
         rdoc = json.loads(rblob[20:20 + chunk_len_r].decode("utf-8"))
         self.assertEqual(rdoc["meshes"][0]["extras"]["targetNames"][-1], "NeuralSoftBody")
         self.assertEqual(rdoc["meshes"][0]["weights"][-1], 1.0)
+        self.assertEqual(
+            rdoc["asset"]["extras"]["neural_softbody"]["neural_model"]["provenance"],
+            "vrm REST calibration fixture",
+        )
 
         # Viewer button check
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=10) as resp:

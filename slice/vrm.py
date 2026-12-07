@@ -78,6 +78,7 @@ def to_vrm_gltf(
     template: Optional[dict] = None,
     include_softbody: bool = False,
     softbody_settle: float = 0.28,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> dict:
     """Build a VRM 1.0 (`VRMC_vrm`) glTF 2.0 document dict from an SMPL fit."""
     export_fit = dict(smpl_fit)
@@ -89,7 +90,8 @@ def to_vrm_gltf(
     softbody_report = None
     if include_softbody:
         sb_res = softbody.simulate_mesh(
-            export_fit, template=template, settle_seconds=softbody_settle
+            export_fit, template=template, neural_model=neural_model,
+            settle_seconds=softbody_settle,
         )
         extra_morph_targets = [{
             "name": "NeuralSoftBody",
@@ -193,6 +195,7 @@ def export_vrm_bytes(
     template: Optional[dict] = None,
     include_softbody: bool = False,
     softbody_settle: float = 0.28,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> bytes:
     """Export a binary VRM 1.0 (`.vrm` / GLB 2.0) avatar."""
     doc = to_vrm_gltf(
@@ -205,6 +208,7 @@ def export_vrm_bytes(
         template=template,
         include_softbody=include_softbody,
         softbody_settle=softbody_settle,
+        neural_model=neural_model,
     )
     return mesh.pack_glb(doc)
 
@@ -224,6 +228,7 @@ def export_vrm_from_image(
     template: Optional[dict] = None,
     include_softbody: bool = False,
     softbody_settle: float = 0.28,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> bytes:
     """Bake photo UV texture from `bmp` (if enabled) and export a `.vrm` 1.0 avatar."""
     tex_png = None
@@ -243,4 +248,5 @@ def export_vrm_from_image(
         template=template,
         include_softbody=include_softbody,
         softbody_settle=softbody_settle,
+        neural_model=neural_model,
     )

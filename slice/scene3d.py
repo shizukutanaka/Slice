@@ -239,11 +239,13 @@ def _static_softbody_kwargs(
     enabled: bool,
     template: Optional[dict] = None,
     settle_seconds: float = 0.28,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> Tuple[dict, Optional[dict]]:
     if not enabled:
         return {}, None
     result = softbody.simulate_mesh(
-        fit_res, template=template, settle_seconds=settle_seconds
+        fit_res, template=template, neural_model=neural_model,
+        settle_seconds=settle_seconds,
     )
     return {
         "extra_morph_targets": [{
@@ -262,6 +264,7 @@ def to_scene_gltf(
     name: str = "SliceScene3D",
     include_softbody: bool = False,
     softbody_settle: float = 0.28,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> dict:
     """Combine all people in a reconstructed 3D scene into one skinned glTF 2.0 dict."""
     people = scene.get("people") or []
@@ -276,15 +279,21 @@ def to_scene_gltf(
     merged_meshes: List[dict] = []
     merged_skins: List[dict] = []
     root_nodes: List[int] = []
+    softbody_reports: List[dict] = []
 
     for idx, person in enumerate(people):
         p_name = person["name"]
-        sb_kwargs, _ = _static_softbody_kwargs(
+        sb_kwargs, sb_result = _static_softbody_kwargs(
             person["smpl_fit"],
             enabled=include_softbody,
             template=template,
             settle_seconds=softbody_settle,
+            neural_model=neural_model,
         )
+        if sb_result is not None:
+            report = softbody.compact_report(sb_result)
+            report["person"] = p_name
+            softbody_reports.append(report)
         sub = mesh.to_skinned_gltf(
             person["smpl_fit"],
             template=template,
@@ -398,6 +407,7 @@ def to_scene_gltf(
                 "state": PREDICTED,
                 "person_count": len(people),
                 "basis": scene.get("basis", ""),
+                **({"neural_softbody": softbody_reports} if softbody_reports else {}),
             },
         },
         "scene": 0,
@@ -419,11 +429,13 @@ def export_scene_gltf(
     name: str = "SliceScene3D",
     include_softbody: bool = False,
     softbody_settle: float = 0.28,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> str:
     """Serialize a multi-person 3D scene as a self-contained glTF 2.0 JSON string."""
     doc = to_scene_gltf(
         scene, template=template, name=name,
         include_softbody=include_softbody, softbody_settle=softbody_settle,
+        neural_model=neural_model,
     )
     return json.dumps(doc, indent=2)
 
@@ -435,11 +447,13 @@ def export_scene_glb(
     name: str = "SliceScene3D",
     include_softbody: bool = False,
     softbody_settle: float = 0.28,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> bytes:
     """Serialize a multi-person 3D scene as a binary GLB 2.0 container."""
     doc = to_scene_gltf(
         scene, template=template, name=name,
         include_softbody=include_softbody, softbody_settle=softbody_settle,
+        neural_model=neural_model,
     )
     return mesh.pack_glb(doc)
 
@@ -450,6 +464,7 @@ def export_scene_obj(
     template: Optional[dict] = None,
     include_softbody: bool = False,
     softbody_settle: float = 0.28,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> str:
     """Serialize all people in a 3D scene as a multi-object Wavefront OBJ."""
     people = scene.get("people") or []
@@ -473,6 +488,7 @@ def export_scene_obj(
             _, sb_result = _static_softbody_kwargs(
                 fit_res, enabled=True, template=template,
                 settle_seconds=softbody_settle,
+                neural_model=neural_model,
             )
             posed = dict(posed)
             posed["vertices"] = [tuple(map(float, v)) for v in sb_result["vertices"]]
@@ -705,6 +721,7 @@ def to_animated_scene_gltf(
     include_softbody: bool = False,
     softbody_substeps: int = 4,
     softbody_basis: int = 12,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> dict:
     """Combine all tracked animated people into one multi-armature animated glTF 2.0 dict."""
     people = anim_scene.get("people") or []
@@ -721,16 +738,22 @@ def to_animated_scene_gltf(
     merged_samplers: List[dict] = []
     merged_channels: List[dict] = []
     root_nodes: List[int] = []
+    softbody_reports: List[dict] = []
 
     for idx, person in enumerate(people):
         p_name = person["name"]
         sb_clip = (
             softbody.simulate_clip(
                 person["clip"], template=template,
+                neural_model=neural_model,
                 substeps_per_frame=softbody_substeps,
             )
             if include_softbody else None
         )
+        if sb_clip is not None:
+            report = softbody.compact_report(sb_clip)
+            report["person"] = p_name
+            softbody_reports.append(report)
         sub = anim3d.to_animated_gltf(
             person["clip"],
             template=template,
@@ -849,6 +872,7 @@ def to_animated_scene_gltf(
                 "fps": anim_scene.get("fps", 24.0),
                 "n_frames": anim_scene.get("n_frames", 0),
                 "basis": anim_scene.get("basis", ""),
+                **({"neural_softbody": softbody_reports} if softbody_reports else {}),
             },
         },
         "scene": 0,
@@ -883,12 +907,14 @@ def export_animated_scene_gltf(
     include_softbody: bool = False,
     softbody_substeps: int = 4,
     softbody_basis: int = 12,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> str:
     """Serialize a multi-person animated 3D scene as glTF 2.0 JSON."""
     doc = to_animated_scene_gltf(
         anim_scene, template=template, name=name, clip_name=clip_name,
         include_softbody=include_softbody, softbody_substeps=softbody_substeps,
         softbody_basis=softbody_basis,
+        neural_model=neural_model,
     )
     return json.dumps(doc, indent=2)
 
@@ -902,11 +928,13 @@ def export_animated_scene_glb(
     include_softbody: bool = False,
     softbody_substeps: int = 4,
     softbody_basis: int = 12,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> bytes:
     """Serialize a multi-person animated 3D scene as binary GLB 2.0."""
     doc = to_animated_scene_gltf(
         anim_scene, template=template, name=name, clip_name=clip_name,
         include_softbody=include_softbody, softbody_substeps=softbody_substeps,
         softbody_basis=softbody_basis,
+        neural_model=neural_model,
     )
     return mesh.pack_glb(doc)

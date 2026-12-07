@@ -58,7 +58,7 @@
 | 7 | 真の深度推定（単眼3D） | `depth.py`（`DepthEstimator` ポート + 幾何短縮推定）、`tests/test_depth.py` | 済（幾何推定; 学習系はポート差し替え可） |
 | 8 | SMPL θ/β フィッティング | `smpl.py`（SMPL-24 FK + 10D β / 72D θ フィット）、`tests/test_smpl.py` | 済（中立モデル; 外部SMPLテンプレート読込対応） |
 | 9 | メッシュ/スキニング出力 | `mesh.py`（4ボーンLBSスキニング glTF 2.0 / OBJ）、`tests/test_mesh.py` | 済 |
-| 9a | 神経軟体物理 | `softbody.py`（MLP変調 mass-spring、PCA圧縮 glTF morph animation）、`tests/test_softbody.py` | 済（決定的プライア同梱; 実測校正モデルは外部差替） |
+| 9a | 神経軟体物理 | `softbody.py`（高速化MLP変調 mass-spring、PCA圧縮 glTF morph animation）、`tests/test_softbody.py` | 済（決定的プライア同梱; 実測校正モデルは外部差替） |
 | 10 | Blender/Unity実連携 | [実ツールでの glTF・BVH 読み込み検証](SMPL.md#blender-での読み込み検証) | 一部（Blender 検証済み、Unity 未検証） |
 
 ## 総合スコアの計算

@@ -44,6 +44,23 @@ class TestNeuralConstitutiveModel(unittest.TestCase):
         self.assertGreaterEqual(a["inertia_scale"], 0.55)
         self.assertLessEqual(a["inertia_scale"], 1.25)
 
+    def test_response_scales_matches_reference_mlp_path(self):
+        model = softbody.NeuralConstitutiveModel()
+        for features in (
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.3, 0.4, 0.2, 0.1, 0.7, 0.8],
+            [2.5, 1.7, 0.9, 2.2, 0.2, 1.0],
+        ):
+            raw = model.raw_outputs(features)
+            expected = (
+                0.90 + 0.35 * math.tanh(raw[0]),
+                0.90 + 0.30 * math.tanh(raw[1]),
+                0.90 + 0.35 * math.tanh(raw[2]),
+            )
+            got = model.response_scales(features)
+            for a, b in zip(expected, got):
+                self.assertAlmostEqual(a, b, places=12)
+
     def test_serialization_roundtrip(self):
         model = softbody.NeuralConstitutiveModel()
         raw = model.to_dict()
@@ -81,6 +98,19 @@ class TestSoftBodySimulation(unittest.TestCase):
         self.assertEqual(a["vertices"], b["vertices"])
         for vertex in a["vertices"][:100]:
             self.assertTrue(all(math.isfinite(c) for c in vertex))
+
+    def test_anchor_rest_lengths_and_validation(self):
+        fit = _fit(iterations=3)
+        rest_mesh = mesh.build_mesh(fit["betas"])
+        fk = smpl.forward_kinematics(fit["betas"], fit["thetas"], fit["transl"])
+        anchors = mesh.skin_mesh(rest_mesh, fk)["vertices"]
+        solver = softbody.NeuralSoftBodySolver(rest_mesh)
+        lengths = solver.anchor_rest_lengths(anchors)
+        self.assertEqual(len(lengths), len(solver.edges))
+        self.assertTrue(all(v > 0.0 for v in lengths))
+        solver.reset(anchors)
+        with self.assertRaises(ValueError):
+            solver.step(1.0 / 240.0, anchors, rest_lengths=lengths[:-1])
 
     def test_rest_space_delta_inverse_skinning_is_close(self):
         fit = _fit()

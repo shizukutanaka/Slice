@@ -268,6 +268,7 @@ def export_unity_package(
     iterations: int = 10,
     include_softbody: bool = False,
     softbody_basis: int = 12,
+    neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> dict:
     """Export a complete Unity-ready asset folder for a Skeleton or Skeleton sequence."""
     os.makedirs(out_dir, exist_ok=True)
@@ -283,7 +284,10 @@ def export_unity_package(
         clip = anim3d.fit_sequence(
             seq, fps=fps, template=template, model=model, iterations=iterations,
         )
-        sb_clip = softbody.simulate_clip(clip, template=template) if include_softbody else None
+        sb_clip = (
+            softbody.simulate_clip(clip, template=template, neural_model=neural_model)
+            if include_softbody else None
+        )
         gltf_doc = anim3d.to_animated_gltf(
             clip, template=template, name=name, softbody_result=sb_clip,
             softbody_basis=softbody_basis,
@@ -315,7 +319,10 @@ def export_unity_package(
         fit_res = smpl.fit(
             skel_or_seq, depth_result=d_res, template=template, model=model, iterations=iterations,
         )
-        sb_res = softbody.simulate_mesh(fit_res, template=template) if include_softbody else None
+        sb_res = (
+            softbody.simulate_mesh(fit_res, template=template, neural_model=neural_model)
+            if include_softbody else None
+        )
         sb_kwargs = {}
         if sb_res is not None:
             sb_kwargs = {

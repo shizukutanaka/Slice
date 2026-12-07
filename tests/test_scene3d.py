@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 from slice import __main__ as cli
-from slice import bitmap, evaluate, pipeline, scene3d
+from slice import bitmap, evaluate, pipeline, scene3d, softbody
 
 
 def _blender_bin() -> str | None:
@@ -93,14 +93,27 @@ class TestScene3D(unittest.TestCase):
             self.assertAlmostEqual(p["bounds_m"]["min"][1], 0.0, places=3)
 
     def test_scene_gltf_and_obj_include_neural_softbody(self):
+        raw_model = softbody.DEFAULT_MODEL.to_dict()
+        raw_model["output_biases"][0] += 0.12
+        raw_model["provenance"] = "scene unit-test calibration fixture"
+        neural = softbody.NeuralConstitutiveModel.from_dict(raw_model)
         scene = scene3d.reconstruct_scene(self.skels)
-        doc = scene3d.to_scene_gltf(scene, include_softbody=True, softbody_settle=0.05)
+        doc = scene3d.to_scene_gltf(
+            scene, include_softbody=True, softbody_settle=0.05,
+            neural_model=neural,
+        )
         self.assertEqual(len(doc["meshes"]), 2)
         for mesh_doc in doc["meshes"]:
             prim = mesh_doc["primitives"][0]
             self.assertEqual(len(prim["targets"]), 1)
             self.assertEqual(mesh_doc["weights"], [1.0])
             self.assertEqual(mesh_doc["extras"]["targetNames"], ["NeuralSoftBody"])
+        reports = doc["asset"]["extras"]["neural_softbody"]
+        self.assertEqual(len(reports), 2)
+        self.assertTrue(all(
+            r["neural_model"]["provenance"] == "scene unit-test calibration fixture"
+            for r in reports
+        ))
         obj_plain = scene3d.export_scene_obj(scene)
         obj_soft = scene3d.export_scene_obj(scene, include_softbody=True, softbody_settle=0.05)
         self.assertNotEqual(obj_plain, obj_soft)

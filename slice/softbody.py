@@ -18,6 +18,7 @@ caller to fit or substitute calibrated weights without changing the solver.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import random
@@ -105,6 +106,8 @@ class NeuralConstitutiveModel:
         hidden_biases: Optional[Sequence[float]] = None,
         output_weights: Optional[Sequence[Sequence[float]]] = None,
         output_biases: Optional[Sequence[float]] = None,
+        *,
+        provenance: Optional[str] = None,
     ) -> None:
         if hidden_weights is None:
             # Hand-shaped deterministic prior. Each hidden unit is a meaningful
@@ -141,6 +144,12 @@ class NeuralConstitutiveModel:
         self.output_biases = [float(v) for v in output_biases]
         if len(self.output_biases) != self.output_count:
             raise ValueError(f"output_biases must have {self.output_count} values")
+        if provenance is not None and not isinstance(provenance, str):
+            raise ValueError("provenance must be a string")
+        prov = provenance.strip() if provenance is not None else ""
+        if len(prov) > 2000:
+            raise ValueError("provenance must be at most 2000 characters")
+        self.provenance = prov or None
 
     def _hidden(self, features: Sequence[float]) -> List[float]:
         if len(features) != self.input_count:
@@ -294,10 +303,14 @@ class NeuralConstitutiveModel:
                         self.hidden_weights[j][i] -= learning_rate * delta_hidden[j] * x[i]
                     self.hidden_biases[j] -= learning_rate * delta_hidden[j]
             losses.append(total_loss / len(data))
+        self.provenance = (
+            f"supervised training in Slice on {len(data)} samples "
+            f"({epochs} epochs, seed {seed}); sample provenance supplied externally"
+        )
         return losses
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "schema": "slice.neural-constitutive/1.0",
             "input_names": list(INPUT_NAMES),
             "output_names": list(OUTPUT_NAMES),
@@ -306,6 +319,9 @@ class NeuralConstitutiveModel:
             "output_weights": [list(r) for r in self.output_weights],
             "output_biases": list(self.output_biases),
         }
+        if self.provenance is not None:
+            out["provenance"] = self.provenance
+        return out
 
     @classmethod
     def from_dict(cls, raw: dict) -> "NeuralConstitutiveModel":
@@ -325,6 +341,7 @@ class NeuralConstitutiveModel:
             raw["hidden_biases"],
             raw["output_weights"],
             raw["output_biases"],
+            provenance=raw.get("provenance"),
         )
 
     @classmethod
@@ -334,6 +351,40 @@ class NeuralConstitutiveModel:
 
 
 DEFAULT_MODEL = NeuralConstitutiveModel()
+
+
+def _model_fingerprint(model: NeuralConstitutiveModel) -> str:
+    payload = {
+        "hidden_weights": model.hidden_weights,
+        "hidden_biases": model.hidden_biases,
+        "output_weights": model.output_weights,
+        "output_biases": model.output_biases,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+_DEFAULT_MODEL_FINGERPRINT = _model_fingerprint(DEFAULT_MODEL)
+
+
+def neural_model_report(model: NeuralConstitutiveModel) -> dict:
+    """JSON-safe identity/provenance metadata for the active constitutive model."""
+    fingerprint = _model_fingerprint(model)
+    if model.provenance:
+        provenance = model.provenance
+    elif model is DEFAULT_MODEL and fingerprint == _DEFAULT_MODEL_FINGERPRINT:
+        provenance = "deterministic built-in constitutive prior (replaceable/trainable)"
+    elif fingerprint == _DEFAULT_MODEL_FINGERPRINT:
+        provenance = "external weights identical to deterministic built-in constitutive prior"
+    else:
+        provenance = "external custom neural constitutive model (provenance not specified)"
+    return {
+        "schema": "slice.neural-constitutive/1.0",
+        "inputs": list(INPUT_NAMES),
+        "outputs": list(OUTPUT_NAMES),
+        "fingerprint_sha256": fingerprint,
+        "provenance": provenance,
+    }
 
 
 class NeuralSoftBodySolver:
@@ -736,12 +787,7 @@ def simulate_mesh(
             "settle_seconds": round(steps * dt, 5),
             "ground_y_m": round(solver.ground_y, 4),
         },
-        "neural_model": {
-            "schema": "slice.neural-constitutive/1.0",
-            "inputs": list(INPUT_NAMES),
-            "outputs": list(OUTPUT_NAMES),
-            "provenance": "deterministic built-in constitutive prior (replaceable/trainable)",
-        },
+        "neural_model": neural_model_report(neural_model or DEFAULT_MODEL),
         "diagnostics": diag,
         "vertices": vertices,
         "displacements": displacements,
@@ -853,12 +899,7 @@ def simulate_clip(
             "dt_s": round(dt, 7),
             "ground_y_m": round(solver.ground_y, 4),
         },
-        "neural_model": {
-            "schema": "slice.neural-constitutive/1.0",
-            "inputs": list(INPUT_NAMES),
-            "outputs": list(OUTPUT_NAMES),
-            "provenance": "deterministic built-in constitutive prior (replaceable/trainable)",
-        },
+        "neural_model": neural_model_report(neural_model or DEFAULT_MODEL),
         "diagnostics": {
             "max_displacement_m": round(max_disp, 5),
             "mean_displacement_m": round(mean_disp, 5),

@@ -12,9 +12,10 @@ import unittest
 import zipfile
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from slice import bitmap, evaluate, knowledge, rest
+from slice import bitmap, evaluate, knowledge, rest, softbody
 
 
 class _TestAnimHandler(rest.Handler):
@@ -81,13 +82,22 @@ class TestRestAnim3DAndUnity(unittest.TestCase):
             self.assertGreater(len(fr["vertices"]), 100)
 
     def test_anim3d_softbody_json_and_gltf(self):
+        raw_model = softbody.DEFAULT_MODEL.to_dict()
+        raw_model["output_biases"][0] += 0.12
+        raw_model["provenance"] = "anim3d REST calibration fixture"
+        neural_q = quote(json.dumps(raw_model, separators=(",", ":")), safe="")
         code, _, raw = self._post(
-            "/anim3d?format=json&softbody=1&softbody_substeps=1", self.seq_payload
+            f"/anim3d?format=json&softbody=1&softbody_substeps=1&neural_model={neural_q}",
+            self.seq_payload,
         )
         self.assertEqual(code, 200)
         doc = json.loads(raw.decode("utf-8"))
         self.assertEqual(doc["softbody"]["schema"], "slice.softbody.anim/1.0")
         self.assertGreater(doc["softbody"]["diagnostics"]["max_displacement_m"], 0.0)
+        self.assertEqual(
+            doc["softbody"]["neural_model"]["provenance"],
+            "anim3d REST calibration fixture",
+        )
 
         code, _, gltf = self._post(
             "/anim3d?format=gltf&softbody=1&softbody_substeps=1", self.seq_payload
@@ -124,9 +134,14 @@ class TestRestAnim3DAndUnity(unittest.TestCase):
         self.assertIn("Frames: 3", text)
 
     def test_unity_static_and_animated_zip(self):
-        # Single static image -> Unity ZIP
+        # Single static image -> Unity ZIP, with a custom constitutive model query.
+        raw_model = softbody.DEFAULT_MODEL.to_dict()
+        raw_model["output_biases"][0] += 0.12
+        raw_model["provenance"] = "unity REST calibration fixture"
+        neural_q = quote(json.dumps(raw_model, separators=(",", ":")), safe="")
         code, hdrs, zbytes = self._post(
-            "/unity?softbody=1", self.pngs[0], ctype="application/octet-stream"
+            f"/unity?softbody=1&neural_model={neural_q}",
+            self.pngs[0], ctype="application/octet-stream",
         )
         self.assertEqual(code, 200)
         self.assertIn("application/zip", hdrs.get("Content-Type", ""))
@@ -140,6 +155,11 @@ class TestRestAnim3DAndUnity(unittest.TestCase):
             self.assertIn("neural_softbody.json", names)
             hjson = json.loads(zf.read("slice_humanoid.json").decode("utf-8"))
             self.assertFalse(hjson["unity_editor_verified"])
+            sbjson = json.loads(zf.read("neural_softbody.json").decode("utf-8"))
+            self.assertEqual(
+                sbjson["neural_model"]["provenance"],
+                "unity REST calibration fixture",
+            )
 
         # Multi-frame sequence -> animated Unity ZIP with 3D BVH
         code, _, zbytes2 = self._post("/unity", self.seq_payload)

@@ -27,6 +27,9 @@
 同梱ネットワークは人体組織の実測で学習したものではなく、決定的な構成プライアである。
 校正データがある場合は `NeuralConstitutiveModel.train()` で教師あり学習できる。
 外部モデル JSON は `NeuralConstitutiveModel.load()` または CLI `--neural-model` で読み込める。
+JSON には任意で `provenance` 文字列を入れられる。export artifact の `neural_model` report は
+実際に使われた重みの SHA-256 fingerprint と provenance を開示する。外部重みを同梱プライアと
+偽って表示することはなく、provenance が無い外部重みは unspecified として明示される。
 
 ## API
 
@@ -78,6 +81,10 @@ python3 -m slice anim3d f*.png --softbody --softbody-basis 8 --format glb -o mot
 python3 -m slice scene3d group.png --softbody --format glb -o scene.glb
 python3 -m slice vrm person.png --softbody -o avatar.vrm
 python3 -m slice unity person.png --softbody -o unity_pkg/
+
+# mesh / anim3d / scene3d / vrm / unity でも同じ外部モデルを使える
+python3 -m slice mesh person.png --softbody --neural-model calibrated.json --format glb -o body.glb
+python3 -m slice anim3d f*.png --softbody --neural-model calibrated.json --format glb -o motion.glb
 ```
 
 ## REST / ビューア
@@ -91,6 +98,12 @@ python3 -m slice unity person.png --softbody -o unity_pkg/
 | `POST /vrm?...&softbody=1` | VRM avatar に `NeuralSoftBody` morph target を追加 |
 | `POST /unity?...&softbody=1&softbody_basis=12` | Unity package の GLB/OBJ に適用し `neural_softbody.json` を同梱 |
 | ビューア「神経軟体物理」 | 3D プレビューと GLB/glTF/OBJ ダウンロードに適用 |
+
+REST でも同じモデルを `neural_model` query parameter に URL-encoded JSON として渡せる。
+これは `/softbody`・`/mesh`・`/anim3d`・`/scene3d`・`/vrm`・`/unity` の soft-body 経路で共通である。
+Python クライアント例: `urllib.parse.quote(json.dumps(model_json, separators=(",", ":")), safe="")`。
+複数人 scene glTF/GLB では `asset.extras.neural_softbody` に人物ごとの report を保持し、
+アニメーション・VRM・Unity でも同じ fingerprint/provenance を確認できる。
 
 ## 誠実性契約
 

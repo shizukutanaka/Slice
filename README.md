@@ -72,6 +72,8 @@ python3 -m slice mesh person.png --softbody --format glb -o body.glb
 python3 -m slice softbody person.png -o softbody.json
 python3 -m slice scene3d group.png --softbody --format glb -o scene.glb
 python3 -m slice vrm person.png --softbody -o avatar.vrm
+# A calibrated constitutive model can replace the bundled prior end to end:
+# --neural-model calibrated.json (mesh/anim3d/scene3d/vrm/unity/softbody)
 # Animated soft-body GLBs compress long morph-target sequences by default;
 # use --softbody-basis 0 for exact one-target-per-frame output.
 ```
@@ -211,7 +213,7 @@ python3 -m slice serve --port 8000
 | POST | `/smpl?model=&robust=1` | 画像bytes → SMPL-24 θ/β フィット JSON（`state: predicted`） |
 | POST | `/mesh?format=gltf\|glb\|obj\|json` | 画像bytes → 3D スキニングメッシュ（GLB/glTF/OBJ/ビューア用JSON） |
 | POST | `/anim3d?format=glb\|gltf\|bvh\|json` | 複数フレームJSON → 3D アニメーション（GLB/glTF/3D BVH/ビューア用JSON） |
-| POST | `/softbody` | 画像bytes → 神経軟体物理シミュレーションJSON（`state: predicted`） |
+| POST | `/softbody` | 画像bytes → 神経軟体物理シミュレーションJSON（`state: predicted`、外部モデルはURL-encoded `neural_model`） |
 | POST | `/unity` | 画像bytes または 複数フレームJSON → Unity Humanoid パッケージ（`.zip`） |
 | POST | `/scene3d?format=glb\|gltf\|obj\|json` | 画像bytes → 複数人 3D シーン統合出力（GLB/glTF/OBJ/ビューア用JSON） |
 | GET | `/knowledge` | 保存済み一覧 |

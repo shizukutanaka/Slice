@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- softbody: 外部 neural constitutive model を mesh/anim3d/scene3d/VRM/Unity/REST の soft-body 経路へ end-to-end で適用。CLI は各コマンドの `--neural-model`、REST は URL-encoded `neural_model` JSON query parameter を受け付ける。モデル JSON の `provenance` と重みの SHA-256 fingerprint を 構造化 export artifact の `neural_model` report に開示し、複数人 scene glTF/GLB でも人物ごとの soft-body report を `asset.extras.neural_softbody` に保持する。外部重みを同梱プライアと偽って表示しない。
+
 - softbody: 長尺アニメーションの neural soft-body solver を約2.3倍高速化。MLP推論を固定6入力/8隠れユニット向けに展開し、solver hot loop の tuple/dict 生成・再利用可能な force buffer・静止アンカー時の rest length 計算を削減。物理アルゴリズムは変更せず、14フレーム waving fixture の中央値が約1.77sから0.77sへ改善（開発機計測）。
 
 - softbody/anim3d: 長尺 soft-body アニメーションの glTF/GLB morph payload を圧縮。フレーム別 rest-space morph target 列を中心化しない PCA（deflated power iteration）による `SoftBodyBasis0..N` 直行基底へ変換し、フレームごとの係数を morph `weights` アニメーションとして出力する。圧縮が有益でない場合や品質目標を満たせない場合は exact target を維持し、`--softbody-basis 0` / `softbody_basis=0` でも exact に戻せる。圧縮率と max/mean 絶対誤差・Frobenius 誤差を `morph_compression` メタデータで開示し、CLI/REST の `anim3d`・animated `scene3d`・animated Unity package に適用する。

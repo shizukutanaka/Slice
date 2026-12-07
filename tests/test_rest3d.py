@@ -9,9 +9,10 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-from slice import bitmap, evaluate, knowledge, rest
+from slice import bitmap, evaluate, knowledge, rest, softbody
 
 
 class _TestHandler(rest.Handler):
@@ -95,6 +96,24 @@ class TestRest3D(unittest.TestCase):
         self.assertEqual(doc["state"], "predicted")
         self.assertGreater(doc["solver"]["particle_count"], 500)
         self.assertGreater(doc["diagnostics"]["max_displacement_m"], 0.0)
+
+    def test_softbody_custom_neural_model_query(self):
+        raw_model = softbody.DEFAULT_MODEL.to_dict()
+        raw_model["output_biases"][0] += 0.12
+        raw_model["provenance"] = "REST calibration fixture"
+        neural_q = quote(json.dumps(raw_model, separators=(",", ":")), safe="")
+        code, _, raw = self._post(
+            f"/softbody?settle=0.05&neural_model={neural_q}", self.fig_png,
+        )
+        self.assertEqual(code, 200)
+        doc = json.loads(raw.decode("utf-8"))
+        report = doc["neural_model"]
+        self.assertEqual(report["provenance"], "REST calibration fixture")
+        self.assertRegex(report["fingerprint_sha256"], r"^[0-9a-f]{64}$")
+
+        with self.assertRaises(HTTPError) as ctx:
+            self._post("/softbody?settle=0.05&neural_model=%7Bbad", self.fig_png)
+        self.assertEqual(ctx.exception.code, 400)
 
     def test_mesh_softbody_json_and_gltf_endpoints(self):
         code, _, raw = self._post("/mesh?format=json&softbody=1&softbody_settle=0.05", self.fig_png)

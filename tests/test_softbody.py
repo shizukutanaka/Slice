@@ -81,6 +81,40 @@ class TestNeuralConstitutiveModel(unittest.TestCase):
         losses = model.train(samples, epochs=8, learning_rate=0.03, seed=3)
         self.assertEqual(len(losses), 8)
         self.assertLess(losses[-1], losses[0])
+        self.assertIn("supervised training in Slice", model.provenance)
+        self.assertEqual(model.to_dict()["provenance"], model.provenance)
+
+    def test_custom_model_provenance_and_fingerprint_in_result(self):
+        raw = softbody.DEFAULT_MODEL.to_dict()
+        raw["output_biases"][0] += 0.12
+        raw["provenance"] = "unit-test calibration fixture"
+        model = softbody.NeuralConstitutiveModel.from_dict(raw)
+        clone = softbody.NeuralConstitutiveModel.from_dict(
+            json.loads(json.dumps(model.to_dict()))
+        )
+        self.assertEqual(clone.provenance, "unit-test calibration fixture")
+        exact_copy = softbody.NeuralConstitutiveModel.from_dict(softbody.DEFAULT_MODEL.to_dict())
+        self.assertEqual(
+            softbody.neural_model_report(exact_copy)["provenance"],
+            "external weights identical to deterministic built-in constitutive prior",
+        )
+
+        fit = _fit(iterations=3)
+        result = softbody.simulate_mesh(
+            fit, neural_model=model, settle_seconds=0.03,
+        )
+        report = result["neural_model"]
+        default_report = softbody.neural_model_report(softbody.DEFAULT_MODEL)
+        self.assertEqual(report["provenance"], "unit-test calibration fixture")
+        self.assertNotEqual(report["fingerprint_sha256"], default_report["fingerprint_sha256"])
+        self.assertRegex(report["fingerprint_sha256"], r"^[0-9a-f]{64}$")
+        default_result = softbody.simulate_mesh(fit, settle_seconds=0.03)
+        max_delta = max(
+            abs(a - b)
+            for va, vb in zip(default_result["vertices"], result["vertices"])
+            for a, b in zip(va, vb)
+        )
+        self.assertGreater(max_delta, 1e-7)
 
 
 class TestSoftBodySimulation(unittest.TestCase):
@@ -280,6 +314,57 @@ class TestSoftBodyCLI(unittest.TestCase):
             self.assertEqual(doc["schema"], "slice.softbody/1.0")
             self.assertEqual(doc["state"], PREDICTED)
             self.assertGreater(doc["diagnostics"]["max_displacement_m"], 0.0)
+
+    def test_mesh_and_anim3d_cli_accept_custom_neural_model(self):
+        from slice import __main__ as cli, bitmap
+        import contextlib
+        import io
+
+        raw_model = softbody.DEFAULT_MODEL.to_dict()
+        raw_model["output_biases"][0] += 0.12
+        raw_model["provenance"] = "CLI calibration fixture"
+        with tempfile.TemporaryDirectory() as td:
+            bmp, _ = evaluate.draw_case()
+            img = os.path.join(td, "fig.png")
+            model_path = os.path.join(td, "neural.json")
+            with open(img, "wb") as f:
+                f.write(bitmap.encode_png(bmp))
+            with open(model_path, "w", encoding="utf-8") as f:
+                json.dump(raw_model, f)
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = cli.main([
+                    "mesh", img, "--format", "gltf", "--softbody",
+                    "--softbody-settle", "0.03", "--neural-model", model_path,
+                ])
+            self.assertEqual(rc, 0, stderr.getvalue())
+            mesh_doc = json.loads(stdout.getvalue())
+            self.assertEqual(
+                mesh_doc["asset"]["extras"]["softbody"]["neural_model"]["provenance"],
+                "CLI calibration fixture",
+            )
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = cli.main([
+                    "anim3d", img, img, "--format", "gltf", "--softbody",
+                    "--softbody-substeps", "1", "--neural-model", model_path,
+                ])
+            self.assertEqual(rc, 0, stderr.getvalue())
+            anim_doc = json.loads(stdout.getvalue())
+            self.assertEqual(
+                anim_doc["animations"][0]["extras"]["softbody"]["neural_model"]["provenance"],
+                "CLI calibration fixture",
+            )
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = cli.main([
+                    "mesh", img, "--format", "gltf", "--neural-model", model_path,
+                ])
+            self.assertEqual(rc, 2)
+            self.assertIn("--neural-model requires --softbody", stderr.getvalue())
 
 
 if __name__ == "__main__":

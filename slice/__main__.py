@@ -40,6 +40,7 @@ import os
 import os
 import sys
 import time
+from typing import Optional
 
 from . import (__version__, bench, bitmap, calib, evaluate, knowledge,
                limbcov, pipeline, plans, render, rest, selfcheck, texture3d)
@@ -904,13 +905,22 @@ def _cmd_mesh(a) -> int:
         )
         tex_png = tex_res["png_bytes"]
     inc_morph = bool(getattr(a, "morph_targets", False))
+    if getattr(a, "neural_model", None) and not getattr(a, "softbody", False):
+        print("--neural-model requires --softbody", file=sys.stderr)
+        return 2
     sb_res = None
     sb_gltf = {}
     if getattr(a, "softbody", False):
+        try:
+            neural = _load_neural_model(getattr(a, "neural_model", None))
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
         sb_res = softbody.simulate_mesh(
             fit_res,
             mesh_data=mesh_tpl,
             template=tpl,
+            neural_model=neural,
             settle_seconds=float(getattr(a, "softbody_settle", 0.28) or 0.28),
         )
         sb_gltf = _softbody_target_args(sb_res)
@@ -954,6 +964,16 @@ def _cmd_mesh(a) -> int:
     return 0
 
 
+def _load_neural_model(path: Optional[str]) -> Optional[softbody.NeuralConstitutiveModel]:
+    """Load an external constitutive model for CLI commands, or None for the default."""
+    if not path:
+        return None
+    try:
+        return softbody.NeuralConstitutiveModel.load(path)
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as e:
+        raise ValueError(f"cannot load neural model {path}: {e}") from None
+
+
 def _softbody_target_args(result: dict) -> dict:
     """glTF morph-target kwargs for a static neural soft-body result."""
     return {
@@ -976,13 +996,11 @@ def _cmd_softbody(a) -> int:
     except (bitmap.UnsupportedFormat, OSError) as e:
         print(f"cannot load {a.image}: {e}", file=sys.stderr)
         return 2
-    neural = None
-    if a.neural_model:
-        try:
-            neural = softbody.NeuralConstitutiveModel.load(a.neural_model)
-        except (OSError, ValueError, KeyError, json.JSONDecodeError) as e:
-            print(f"cannot load neural model {a.neural_model}: {e}", file=sys.stderr)
-            return 2
+    try:
+        neural = _load_neural_model(a.neural_model)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     skel = est.estimate(bmp, a.model or "adult")
     if not skel.joints:
         print("no person detected", file=sys.stderr)
@@ -1025,6 +1043,16 @@ def _cmd_vrm(a) -> int:
         return 1
     d_res = depth.estimate(skel, model=a.model)
     fit_res = smpl.fit(skel, depth_result=d_res, model=a.model)
+    if getattr(a, "neural_model", None) and not bool(getattr(a, "softbody", False)):
+        print("--neural-model requires --softbody", file=sys.stderr)
+        return 2
+    neural = None
+    if bool(getattr(a, "softbody", False)):
+        try:
+            neural = _load_neural_model(getattr(a, "neural_model", None))
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
     blob = vrm.export_vrm_from_image(
         bmp,
         skel,
@@ -1037,6 +1065,7 @@ def _cmd_vrm(a) -> int:
         include_morph_targets=not a.no_morph_targets,
         rest_pose=not a.posed,
         include_softbody=bool(getattr(a, "softbody", False)),
+        neural_model=neural,
     )
     with open(a.output, "wb") as f:
         f.write(blob)
@@ -1072,12 +1101,21 @@ def _cmd_anim3d(a) -> int:
         lock_feet=bool(getattr(a, "lock_feet", False)),
     )
     sb_clip = None
+    if getattr(a, "neural_model", None) and not getattr(a, "softbody", False):
+        print("--neural-model requires --softbody", file=sys.stderr)
+        return 2
     if getattr(a, "softbody", False) and a.format in ("bvh", "vrma"):
         print("--softbody is only supported for glb and gltf animation formats", file=sys.stderr)
         return 2
     if getattr(a, "softbody", False):
+        try:
+            neural = _load_neural_model(getattr(a, "neural_model", None))
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
         sb_clip = softbody.simulate_clip(
             clip,
+            neural_model=neural,
             substeps_per_frame=int(getattr(a, "softbody_substeps", 4) or 4),
         )
     if a.format == "glb":
@@ -1141,10 +1179,21 @@ def _cmd_unity(a) -> int:
         print("no person detected in any frame", file=sys.stderr)
         return 1
     payload = skels[0] if len(skels) == 1 else skels
+    if getattr(a, "neural_model", None) and not bool(getattr(a, "softbody", False)):
+        print("--neural-model requires --softbody", file=sys.stderr)
+        return 2
+    neural = None
+    if bool(getattr(a, "softbody", False)):
+        try:
+            neural = _load_neural_model(getattr(a, "neural_model", None))
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
     res = unity.export_unity_package(
         payload, a.output, fps=a.fps, model=a.model,
         include_softbody=bool(getattr(a, "softbody", False)),
         softbody_basis=int(getattr(a, "softbody_basis", 12) or 0),
+        neural_model=neural,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
@@ -1155,6 +1204,16 @@ def _cmd_scene3d(a) -> int:
     est = (pipeline.ROBUST_ESTIMATOR if a.robust
            else pipeline.ESTIMATOR)
     fn = est.estimate_split if a.split_touching else est.estimate_multi
+    if getattr(a, "neural_model", None) and not bool(getattr(a, "softbody", False)):
+        print("--neural-model requires --softbody", file=sys.stderr)
+        return 2
+    neural = None
+    if bool(getattr(a, "softbody", False)):
+        try:
+            neural = _load_neural_model(getattr(a, "neural_model", None))
+        except ValueError as e:
+            print(str(e), file=sys.stderr)
+            return 2
     img_paths = list(a.images)
     if len(img_paths) > 1:
         frame_skels = []
@@ -1198,6 +1257,7 @@ def _cmd_scene3d(a) -> int:
                 include_softbody=bool(getattr(a, "softbody", False)),
                 softbody_substeps=int(getattr(a, "softbody_substeps", 4) or 4),
                 softbody_basis=int(getattr(a, "softbody_basis", 12) or 0),
+                neural_model=neural,
             )
             with open(a.output, "wb") as f:
                 f.write(blob)
@@ -1208,6 +1268,7 @@ def _cmd_scene3d(a) -> int:
             include_softbody=bool(getattr(a, "softbody", False)),
             softbody_substeps=int(getattr(a, "softbody_substeps", 4) or 4),
             softbody_basis=int(getattr(a, "softbody_basis", 12) or 0),
+            neural_model=neural,
         )
         with open(a.output, "w", encoding="utf-8") as f:
             f.write(text)
@@ -1243,7 +1304,8 @@ def _cmd_scene3d(a) -> int:
         return 2
     if a.format == "glb":
         blob = scene3d.export_scene_glb(
-            scene, include_softbody=bool(getattr(a, "softbody", False))
+            scene, include_softbody=bool(getattr(a, "softbody", False)),
+            neural_model=neural,
         )
         with open(a.output, "wb") as f:
             f.write(blob)
@@ -1251,11 +1313,13 @@ def _cmd_scene3d(a) -> int:
         return 0
     if a.format == "obj":
         text = scene3d.export_scene_obj(
-            scene, include_softbody=bool(getattr(a, "softbody", False))
+            scene, include_softbody=bool(getattr(a, "softbody", False)),
+            neural_model=neural,
         )
     else:
         text = scene3d.export_scene_gltf(
-            scene, include_softbody=bool(getattr(a, "softbody", False))
+            scene, include_softbody=bool(getattr(a, "softbody", False)),
+            neural_model=neural,
         )
     with open(a.output, "w", encoding="utf-8") as f:
         f.write(text)
@@ -2153,6 +2217,8 @@ def main(argv=None) -> int:
                     help="add neural soft-body tissue deformation (morph target in glTF/GLB, baked in OBJ)")
     ms.add_argument("--softbody-settle", type=float, default=0.28,
                     help="static soft-body settling time in seconds (default 0.28)")
+    ms.add_argument("--neural-model", default=None,
+                    help="external neural constitutive model JSON path")
     ms.add_argument("-o", "--output",
                     help="write mesh file (defaults to stdout for gltf/obj)")
     ms.set_defaults(fn=_cmd_mesh)
@@ -2192,6 +2258,8 @@ def main(argv=None) -> int:
                     help="keep fitted pose instead of VRM 1.0 rest T-pose")
     vr.add_argument("--softbody", action="store_true",
                     help="add neural soft-body deformation as a weighted morph target")
+    vr.add_argument("--neural-model", default=None,
+                    help="external neural constitutive model JSON path")
     vr.add_argument("-o", "--output", required=True,
                     help="output .vrm file path")
     vr.set_defaults(fn=_cmd_vrm)
@@ -2217,6 +2285,8 @@ def main(argv=None) -> int:
                     help="minimum soft-body solver substeps per frame (default 4; solver stays <=1/240s)")
     a3.add_argument("--softbody-basis", type=_morph_basis_count, default=12,
                     help="maximum compressed soft-body morph basis count (default 12; 0 keeps exact per-frame targets)")
+    a3.add_argument("--neural-model", default=None,
+                    help="external neural constitutive model JSON path")
     a3.add_argument("-o", "--output", help="output file path")
     a3.set_defaults(fn=_cmd_anim3d)
 
@@ -2234,6 +2304,8 @@ def main(argv=None) -> int:
                     help="include neural soft-body deformation in GLB/OBJ assets")
     un.add_argument("--softbody-basis", type=_morph_basis_count, default=12,
                     help="maximum compressed animated soft-body morph basis count (default 12; 0 exact)")
+    un.add_argument("--neural-model", default=None,
+                    help="external neural constitutive model JSON path")
     un.add_argument("-o", "--output", required=True,
                     help="output directory for the Unity package")
     un.set_defaults(fn=_cmd_unity)
@@ -2264,6 +2336,8 @@ def main(argv=None) -> int:
                     help="minimum animated soft-body solver substeps per frame (default 4)")
     s3.add_argument("--softbody-basis", type=_morph_basis_count, default=12,
                     help="maximum compressed animated soft-body morph basis count (default 12; 0 exact)")
+    s3.add_argument("--neural-model", default=None,
+                    help="external neural constitutive model JSON path")
     s3.add_argument("--format", choices=("glb", "gltf", "obj", "json"),
                     default="glb")
     s3.add_argument("-o", "--output", default=None,

@@ -1,0 +1,101 @@
+# Neural Soft-Body Physics
+
+`slice/softbody.py` は SMPL-24 メッシュの剛体スキニングの上に、予測的な
+軟組織ダイナミクスを重ねる。目的は観測の再構成ではなく、静止画・動画から
+作った 3D メッシュに、重力・加速度へ自然に応答する柔らかい表面を与えることだ。
+
+## 構成
+
+1. **質点系** — メッシュ頂点を質点、メッシュ辺を粘弾性バネとして扱う。
+2. **解剖学的アンカー** — 各頂点の Linear Blend Skinning 位置へ引き戻す。
+   骨格に固定された肉そのものではなく、その周囲で有限変形する組織を表す。
+3. **神経構成モデル** — 6入力→8隠れユニット→3出力の小さな MLP が、
+   局所ひずみ・ひずみ速度・速度・アンカー変位・高さ・末端部位度から
+    stiffness / damping / inertia のスケールを非線形に変調する。
+4. **時間積分** — semi-implicit Euler。床非侵入、摩擦減衰、最大変位制約を持つ。
+5. **glTF 出力** — 変位を逆スキニングして bind/rest 空間の morph target に変換する。
+   静的メッシュでは `NeuralSoftBody` ターゲットに重み 1 を設定し、
+   アニメーションではフレームごとのターゲットを `weights` トラックで補間する。
+
+入力特徴と出力名は `slice.softbody.INPUT_NAMES` / `OUTPUT_NAMES` に固定されている。
+同梱ネットワークは人体組織の実測で学習したものではなく、決定的な構成プライアである。
+校正データがある場合は `NeuralConstitutiveModel.train()` で教師あり学習できる。
+外部モデル JSON は `NeuralConstitutiveModel.load()` または CLI `--neural-model` で読み込める。
+
+## API
+
+```python
+from slice import mesh, smpl, softbody
+
+fit = smpl.fit(skeleton)
+sb = softbody.simulate_mesh(fit, settle_seconds=0.28)
+
+# glTF / GLB: bind 空間 morph target として埋め込む
+gltf_text = mesh.export_skinned_gltf(
+    fit,
+    extra_morph_targets=[{
+        "name": "NeuralSoftBody",
+        "deltas": sb["rest_deltas"],
+        "weight": 1.0,
+    }],
+    softbody_report=softbody.compact_report(sb),
+)
+
+# OBJ / JSON preview: 変形後の頂点を直接使う
+obj_text = mesh.export_obj(fit, softbody_result=sb)
+```
+
+複数フレームでは `softbody.simulate_clip(clip)` が粒子状態をフレーム間で引き継ぐ。
+したがって骨格加速度に対する遅れ・追い越し・減衰する揺れが出る。
+`anim3d.export_animated_gltf(clip, softbody_result=sb_clip)` は各フレームの
+`rest_deltas` を morph target にし、`weights` アニメーションで時間補間する。
+
+## CLI
+
+```bash
+# 詳細なシミュレーション JSON
+python3 -m slice softbody person.png -o softbody.json
+
+# 静的メッシュに適用（glTF/GLB は morph target、OBJ はベイク）
+python3 -m slice mesh person.png --softbody --format glb -o body.glb
+
+# 連続した軟体アニメーション
+python3 -m slice anim3d f1.png f2.png f3.png --softbody --format glb -o motion.glb
+
+# 複数人シーン / VRM / Unity パッケージ
+python3 -m slice scene3d group.png --softbody --format glb -o scene.glb
+python3 -m slice vrm person.png --softbody -o avatar.vrm
+python3 -m slice unity person.png --softbody -o unity_pkg/
+```
+
+## REST / ビューア
+
+| 追加インターフェース | 効果 |
+|---|---|
+| `POST /softbody?settle=0.28` | 静的シミュレーション JSON を返す |
+| `POST /mesh?...&softbody=1` | JSON 頂点・OBJ 頂点・glTF/GLB morph target に適用 |
+| `POST /anim3d?...&softbody=1` | JSON フレーム頂点と glTF/GLB morph-weight アニメーションに適用 |
+| `POST /scene3d?...&softbody=1` | 複数人メッシュごとの morph target / OBJ / JSON 頂点に適用 |
+| `POST /vrm?...&softbody=1` | VRM avatar に `NeuralSoftBody` morph target を追加 |
+| `POST /unity?...&softbody=1` | Unity package の GLB/OBJ に適用し `neural_softbody.json` を同梱 |
+| ビューア「神経軟体物理」 | 3D プレビューと GLB/glTF/OBJ ダウンロードに適用 |
+
+## 誠実性契約
+
+すべての出力は `state: "predicted"`。これは被写体の軟組織を計測したものではなく、
+SMPL メッシュ・重力・骨格運動から予測した視覚的な変形である。`diagnostics` の
+max/mean displacement と speed を確認し、用途に合わない大きさであれば採用しないこと。
+床面は計測された床ではない。既定では初期フレームの最下端を床平面とみなし、
+metric scene や foot-lock 平面が分かる経路ではその平面を明示できる。
+接触はいずれも実測ではない。
+
+## 数値上の注意
+
+- 既定の質点・バネ係数は安定性と cm 未満〜数 cm 程度の見た目の変形を優先する。
+- 時間刻みは常に 1/240s 以下へ自動細分化される。`substeps_per_frame` は最小分割数で、大きな加速や長いアニメーションでは増やす。
+- morph target は重み付き回転ブレンドの逆行列で bind 空間へ戻す。
+  通常の LBS 重みでは近似誤差は小さいが、相反する回転を強く混ぜる外部メッシュでは
+  逆行列が特異に近づき得る。その場合は変位を 0 に落とし、捏造した変形を出さない。
+- BVH は骨格アニメーション形式、VRMA は VRM humanoid bone retarget 形式であり、
+  いずれも頂点変形を保持しない。soft-body 変形は glTF / GLB / OBJ / JSON、
+  および morph target を保持する VRM / Unity 資産に限られる。

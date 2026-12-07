@@ -606,6 +606,8 @@ def to_skinned_gltf(
     name: str = "SliceSkinnedBody",
     texture_png: Optional[bytes] = None,
     include_morph_targets: bool = False,
+    extra_morph_targets: Optional[Sequence[dict]] = None,
+    softbody_report: Optional[dict] = None,
 ) -> dict:
     """Build a self-contained skinned glTF 2.0 document dict from an SMPL fit."""
     betas = smpl_fit["betas"]
@@ -749,6 +751,7 @@ def to_skinned_gltf(
     # Optional: SMPL-beta Morph Targets (glTF targets -> Blender Shape Keys / Unity BlendShapes)
     morph_targets: List[dict] = []
     morph_names: List[str] = []
+    morph_initial_weights: List[float] = []
     if include_morph_targets:
         for t_name, b_idx, b_delta in MORPH_TARGET_SPECS:
             if b_idx >= len(betas):
@@ -783,6 +786,47 @@ def to_skinned_gltf(
             })
             morph_targets.append({"POSITION": acc_d})
             morph_names.append(t_name)
+            morph_initial_weights.append(0.0)
+
+    # Optional externally computed morph targets (currently used for neural
+    # soft-body deformation). Deltas are in bind/rest space; `weight` is the
+    # initial glTF morph weight, so a static soft-body export is visible even
+    # before animation.
+    if extra_morph_targets:
+        for target_index, spec in enumerate(extra_morph_targets):
+            deltas = spec.get("deltas")
+            if not isinstance(deltas, (list, tuple)) or len(deltas) != len(verts):
+                raise ValueError(f"extra morph target {target_index} deltas must match vertices length")
+            t_name = str(spec.get("name") or f"ExtraMorph{target_index}")
+            d_bytes = bytearray()
+            dmin = [float("inf"), float("inf"), float("inf")]
+            dmax = [float("-inf"), float("-inf"), float("-inf")]
+            for delta in deltas:
+                if len(delta) != 3:
+                    raise ValueError(f"extra morph target {target_index} delta rows must be 3D")
+                dx, dy, dz = (float(delta[0]), float(delta[1]), float(delta[2]))
+                if not all(math.isfinite(c) for c in (dx, dy, dz)):
+                    raise ValueError(f"extra morph target {target_index} contains non-finite deltas")
+                d_bytes.extend(struct.pack("<fff", dx, dy, dz))
+                if dx < dmin[0]: dmin[0] = dx
+                if dy < dmin[1]: dmin[1] = dy
+                if dz < dmin[2]: dmin[2] = dz
+                if dx > dmax[0]: dmax[0] = dx
+                if dy > dmax[1]: dmax[1] = dy
+                if dz > dmax[2]: dmax[2] = dz
+            bv_d = add_view(bytes(d_bytes), target=34962)
+            acc_d = len(accessors)
+            accessors.append({
+                "bufferView": bv_d,
+                "componentType": 5126,
+                "count": len(verts),
+                "type": "VEC3",
+                "min": [round(dmin[0], 6), round(dmin[1], 6), round(dmin[2], 6)],
+                "max": [round(dmax[0], 6), round(dmax[1], 6), round(dmax[2], 6)],
+            })
+            morph_targets.append({"POSITION": acc_d})
+            morph_names.append(t_name)
+            morph_initial_weights.append(max(0.0, min(1.0, float(spec.get("weight", 0.0)))))
 
     # Optional: embedded PNG texture bufferView
     bv_img: Optional[int] = None
@@ -846,6 +890,7 @@ def to_skinned_gltf(
             "betas": betas,
             "fit_error_m": smpl_fit.get("fit_error_m"),
             "basis": rest_mesh["basis"],
+            **({"softbody": softbody_report} if softbody_report else {}),
         },
     })
 
@@ -877,7 +922,7 @@ def to_skinned_gltf(
     }
     if morph_targets:
         primitive["targets"] = morph_targets
-        mesh_obj["weights"] = [0.0] * len(morph_targets)
+        mesh_obj["weights"] = list(morph_initial_weights)
         mesh_obj["extras"] = {"targetNames": morph_names}
 
     doc: dict = {
@@ -888,6 +933,7 @@ def to_skinned_gltf(
                 "schema": "slice.smpl.mesh/gltf",
                 "state": PREDICTED,
                 "basis": smpl_fit.get("basis", rest_mesh["basis"]),
+                **({"softbody": softbody_report} if softbody_report else {}),
             },
         },
         "scene": 0,
@@ -934,6 +980,8 @@ def export_skinned_gltf(
     name: str = "SliceSkinnedBody",
     texture_png: Optional[bytes] = None,
     include_morph_targets: bool = False,
+    extra_morph_targets: Optional[Sequence[dict]] = None,
+    softbody_report: Optional[dict] = None,
 ) -> str:
     """Skinned glTF 2.0 document as a JSON string."""
     return json.dumps(
@@ -944,6 +992,8 @@ def export_skinned_gltf(
             name=name,
             texture_png=texture_png,
             include_morph_targets=include_morph_targets,
+            extra_morph_targets=extra_morph_targets,
+            softbody_report=softbody_report,
         ),
         indent=2,
     )
@@ -999,6 +1049,8 @@ def export_skinned_glb(
     name: str = "SliceSkinnedBody",
     texture_png: Optional[bytes] = None,
     include_morph_targets: bool = False,
+    extra_morph_targets: Optional[Sequence[dict]] = None,
+    softbody_report: Optional[dict] = None,
 ) -> bytes:
     """Skinned glTF 2.0 binary (.glb) container for Unity/Blender/web viewers."""
     doc = to_skinned_gltf(
@@ -1008,6 +1060,8 @@ def export_skinned_glb(
         name=name,
         texture_png=texture_png,
         include_morph_targets=include_morph_targets,
+        extra_morph_targets=extra_morph_targets,
+        softbody_report=softbody_report,
     )
     return pack_glb(doc)
 
@@ -1018,6 +1072,7 @@ def export_obj(
     mesh: Optional[dict] = None,
     template: Optional[dict] = None,
     posed: bool = True,
+    softbody_result: Optional[dict] = None,
 ) -> str:
     """Export the parametric SMPL-24 mesh as Wavefront OBJ (LBS-posed by default)."""
     betas = smpl_fit["betas"]
@@ -1031,6 +1086,13 @@ def export_obj(
             j_template=j_tpl, j_shapedirs=j_sd,
         )
         out_mesh = skin_mesh(rest_mesh, fk)
+        if softbody_result is not None:
+            if len(softbody_result.get("vertices") or ()) != len(out_mesh["vertices"]):
+                raise ValueError("softbody vertices must match mesh vertices length")
+            out_mesh = dict(out_mesh)
+            out_mesh["vertices"] = [tuple(map(float, v)) for v in softbody_result["vertices"]]
+            out_mesh["normals"] = _compute_normals(out_mesh["vertices"], out_mesh["faces"])
+            out_mesh["basis"] = out_mesh["basis"] + " + neural soft-body deformation"
     else:
         out_mesh = rest_mesh
 
@@ -1038,6 +1100,7 @@ def export_obj(
         "# Slice SMPL-24 parametric mesh",
         f"# state: {PREDICTED}",
         f"# basis: {out_mesh['basis']}",
+        *( [f"# softbody: {softbody_result['schema']} {softbody_result['state']}"] if softbody_result is not None and posed else [] ),
         f"# vertices: {len(out_mesh['vertices'])}, faces: {len(out_mesh['faces'])}",
     ]
     for x, y, z in out_mesh["vertices"]:

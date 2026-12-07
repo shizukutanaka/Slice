@@ -337,6 +337,7 @@ def to_animated_gltf(
     template: Optional[dict] = None,
     name: str = "SliceAnimatedBody",
     clip_name: str = "SliceMotion",
+    softbody_result: Optional[dict] = None,
 ) -> dict:
     """Build a self-contained animated skinned glTF 2.0 document with `animations[0]`."""
     frames = clip["frames"]
@@ -347,11 +348,30 @@ def to_animated_gltf(
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest = smpl.rest_joints(betas, j_template=j_tpl, j_shapedirs=j_sd)
 
+    softbody_targets: List[dict] = []
+    softbody_report = None
+    if softbody_result is not None:
+        sb_frames = softbody_result.get("frames") or []
+        if len(sb_frames) != len(frames):
+            raise ValueError("softbody frame count must match clip frame count")
+        for sb_fr in sb_frames:
+            if len(sb_fr.get("rest_deltas") or ()) == 0:
+                raise ValueError("softbody frames must include rest_deltas")
+            softbody_targets.append({
+                "name": f"SoftBodyFrame{sb_fr['frame']}",
+                "deltas": sb_fr["rest_deltas"],
+                "weight": 0.0,
+            })
+        from . import softbody as softbody_mod
+        softbody_report = softbody_mod.compact_report(softbody_result)
+
     doc = mesh.to_skinned_gltf(
         clip["first_fit"],
         mesh=mesh_data,
         template=template,
         name=name,
+        extra_morph_targets=softbody_targets or None,
+        softbody_report=softbody_report,
     )
 
     uri = doc["buffers"][0]["uri"]
@@ -421,6 +441,30 @@ def to_animated_gltf(
         samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_q})
         channels.append({"sampler": s_idx, "target": {"node": j, "path": "rotation"}})
 
+    # Optional neural soft-body vertex animation. One morph target per clip
+    # frame is driven by a one-hot weights track; LINEAR interpolation between
+    # adjacent keys blends the simulated states in time.
+    if softbody_targets:
+        weight_vals: List[float] = []
+        n_targets = len(softbody_targets)
+        for fi in range(len(frames)):
+            for ti in range(n_targets):
+                weight_vals.append(1.0 if fi == ti else 0.0)
+        bv_w = _append_view(struct.pack(f"<{len(weight_vals)}f", *weight_vals))
+        acc_w = len(accessors)
+        accessors.append({
+            "bufferView": bv_w,
+            "componentType": 5126,
+            "count": len(weight_vals),
+            "type": "SCALAR",
+            "min": [0.0],
+            "max": [1.0],
+        })
+        s_w = len(samplers)
+        samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_w})
+        mesh_node = next(i for i, node in enumerate(doc["nodes"]) if node.get("mesh") == 0)
+        channels.append({"sampler": s_w, "target": {"node": mesh_node, "path": "weights"}})
+
     doc["animations"] = [{
         "name": clip_name,
         "channels": channels,
@@ -430,6 +474,7 @@ def to_animated_gltf(
             "fps": clip["fps"],
             "n_frames": clip["n_frames"],
             "basis": clip["basis"],
+            **({"softbody": softbody_report} if softbody_report else {}),
         },
     }]
     doc["asset"]["extras"]["schema"] = "slice.smpl.anim3d/gltf"
@@ -449,10 +494,12 @@ def export_animated_gltf(
     template: Optional[dict] = None,
     name: str = "SliceAnimatedBody",
     clip_name: str = "SliceMotion",
+    softbody_result: Optional[dict] = None,
 ) -> str:
     """Animated skinned glTF 2.0 JSON string."""
     doc = to_animated_gltf(
         clip, mesh_data=mesh_data, template=template, name=name, clip_name=clip_name,
+        softbody_result=softbody_result,
     )
     return json.dumps(doc, indent=2)
 
@@ -464,10 +511,12 @@ def export_animated_glb(
     template: Optional[dict] = None,
     name: str = "SliceAnimatedBody",
     clip_name: str = "SliceMotion",
+    softbody_result: Optional[dict] = None,
 ) -> bytes:
     """Animated skinned binary glTF 2.0 (.glb) container."""
     doc = to_animated_gltf(
         clip, mesh_data=mesh_data, template=template, name=name, clip_name=clip_name,
+        softbody_result=softbody_result,
     )
     return mesh.pack_glb(doc)
 

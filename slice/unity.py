@@ -27,7 +27,7 @@ import json
 import os
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
-from . import anim3d, depth, mesh, smpl
+from . import anim3d, depth, mesh, smpl, softbody
 from .skeleton import PREDICTED, Skeleton
 
 # SMPL-24 joint name -> Unity HumanTrait.BoneName (exact Unity API strings)
@@ -265,6 +265,7 @@ def export_unity_package(
     template: Optional[dict] = None,
     model: Optional[str] = None,
     iterations: int = 10,
+    include_softbody: bool = False,
 ) -> dict:
     """Export a complete Unity-ready asset folder for a Skeleton or Skeleton sequence."""
     os.makedirs(out_dir, exist_ok=True)
@@ -279,8 +280,19 @@ def export_unity_package(
         clip = anim3d.fit_sequence(
             seq, fps=fps, template=template, model=model, iterations=iterations,
         )
-        glb_bytes = anim3d.export_animated_glb(clip, template=template, name=name)
-        obj_text = mesh.export_obj(clip["first_fit"], template=template)
+        sb_clip = softbody.simulate_clip(clip, template=template) if include_softbody else None
+        glb_bytes = anim3d.export_animated_glb(
+            clip, template=template, name=name, softbody_result=sb_clip
+        )
+        sb_first = None
+        if sb_clip is not None:
+            # OBJ is a static first-frame snapshot; use the same simulated state
+            # as frame zero of the animated GLB rather than a second solve.
+            sb_first = dict(sb_clip)
+            sb_first["vertices"] = sb_clip["frames"][0]["vertices"]
+        obj_text = mesh.export_obj(
+            clip["first_fit"], template=template, softbody_result=sb_first
+        )
         desc = human_description(clip, template=template)
         bvh_path = os.path.join(out_dir, "figure_3d.bvh")
         with open(bvh_path, "w", encoding="utf-8") as f:
@@ -293,8 +305,21 @@ def export_unity_package(
         fit_res = smpl.fit(
             skel_or_seq, depth_result=d_res, template=template, model=model, iterations=iterations,
         )
-        glb_bytes = mesh.export_skinned_glb(fit_res, template=template, name=name)
-        obj_text = mesh.export_obj(fit_res, template=template)
+        sb_res = softbody.simulate_mesh(fit_res, template=template) if include_softbody else None
+        sb_kwargs = {}
+        if sb_res is not None:
+            sb_kwargs = {
+                "extra_morph_targets": [{
+                    "name": "NeuralSoftBody",
+                    "deltas": sb_res["rest_deltas"],
+                    "weight": 1.0,
+                }],
+                "softbody_report": softbody.compact_report(sb_res),
+            }
+        glb_bytes = mesh.export_skinned_glb(
+            fit_res, template=template, name=name, **sb_kwargs
+        )
+        obj_text = mesh.export_obj(fit_res, template=template, softbody_result=sb_res)
         desc = human_description(fit_res, template=template)
         bvh_path = None
         bvh_report_path = None
@@ -319,6 +344,13 @@ def export_unity_package(
     with open(readme_path, "w", encoding="utf-8") as f:
         f.write(_unity_readme(has_animation=is_seq))
 
+    softbody_path = None
+    if include_softbody:
+        softbody_path = os.path.join(out_dir, "neural_softbody.json")
+        report = softbody.compact_report(sb_clip if is_seq else sb_res)
+        with open(softbody_path, "w", encoding="utf-8") as f:
+            json.dump(report, f, indent=2)
+
     return {
         "out_dir": out_dir,
         "glb": glb_path,
@@ -328,6 +360,8 @@ def export_unity_package(
         "readme": readme_path,
         "bvh": bvh_path,
         "bvh_report": bvh_report_path,
+        "softbody_report": softbody_path,
+        "neural_softbody": bool(include_softbody),
         "animated": is_seq,
         "state": PREDICTED,
         "unity_editor_verified": False,

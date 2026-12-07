@@ -6,13 +6,14 @@
     POST /audit[?model=..&robust=1]  raw image body -> self-audit JSON
     POST /depth[?model=..&robust=1]  raw image body -> monocular 3D depth JSON
     POST /smpl[?model=..&robust=1]   raw image body -> SMPL-24 theta/beta JSON
-    POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1&texture=1&morph_targets=1] -> 3D mesh
+    POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1&texture=1&morph_targets=1&softbody=1] -> 3D mesh
+    POST /softbody[?model=..&robust=1&settle=0.28] -> neural soft-body simulation JSON
     POST /texture3d[?size=256&format=png|json&model=..&robust=1] -> baked UV photo texture
-    POST /vrm[?texture=1&texture_size=256&morph_targets=1&posed=0&name=..&model=..&robust=1] -> VRM 1.0 avatar (.vrm)
-    POST /anim3d[?format=glb|gltf|bvh|vrma|json&fps=24&smooth=3&lock_feet=1] -> 3D animation
+    POST /vrm[?texture=1&texture_size=256&morph_targets=1&posed=0&softbody=1&name=..&model=..&robust=1] -> VRM 1.0 avatar (.vrm)
+    POST /anim3d[?format=glb|gltf|bvh|vrma|json&fps=24&smooth=3&lock_feet=1&softbody=1] -> 3D animation
     POST /vrma[?fps=24&smooth=3&lock_feet=1&name=..] -> VRM Animation 1.0 (.vrma)
-    POST /unity[?fps=24&model=..&robust=1] -> Unity Humanoid package (.zip)
-    POST /scene3d[?format=glb|gltf|obj|json&top_k=5&split_touching=1] -> multi-person 3D scene
+    POST /unity[?fps=24&softbody=1&model=..&robust=1] -> Unity Humanoid package (.zip)
+    POST /scene3d[?format=glb|gltf|obj|json&top_k=5&split_touching=1&softbody=1] -> multi-person 3D scene
     GET  /knowledge            list stored knowledge ids
     GET  /knowledge/<id>       one stored document
     GET  /overlay/<id>         PNG overlay (requires ?save=1 at analyze)
@@ -36,7 +37,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from . import (__version__, anim3d, bitmap, depth, knowledge, mesh, pipeline,
-               plans, render, scene3d, selfcheck, smpl, texture3d, unity, vrm, vrma)
+               plans, render, scene3d, selfcheck, smpl, softbody, texture3d,
+               unity, vrm, vrma)
 
 _VIEWER = os.path.join(os.path.dirname(__file__), "viewer.html")
 
@@ -249,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         if url.path not in ("/analyze", "/audit", "/depth", "/smpl", "/mesh",
-                            "/texture3d", "/vrm", "/vrma", "/anim3d", "/unity", "/scene3d"):
+                            "/softbody", "/texture3d", "/vrm", "/vrma", "/anim3d", "/unity", "/scene3d"):
             return self._error(404, "not found")
         meter_key = (self._api_key()
                      if self.metering is not None else None)
@@ -276,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._smpl(raw, qs, model, meter_key)
         if url.path == "/mesh":
             return self._mesh(raw, qs, model, meter_key)
+        if url.path == "/softbody":
+            return self._softbody(raw, qs, model, meter_key)
         if url.path == "/texture3d":
             return self._texture3d(raw, qs, model, meter_key)
         if url.path == "/vrm":
@@ -355,6 +359,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(smpl.fit(skel, model=model), meter_key=meter_key)
 
+    def _softbody(self, raw, qs, model, meter_key=None):
+        try:
+            settle = float((qs.get("settle") or [0.28])[0])
+        except ValueError:
+            return self._error(400, "invalid settle")
+        if settle <= 0 or settle > 5.0:
+            return self._error(400, "settle must be in (0, 5] seconds")
+        bmp, skel = self._estimate_bmp_and_skeleton(raw, qs, model)
+        if skel is None:
+            return
+        d_res = depth.estimate(skel, model=model)
+        fit_res = smpl.fit(skel, depth_result=d_res, model=model)
+        res = softbody.simulate_mesh(fit_res, settle_seconds=settle)
+        return self._json(res, meter_key=meter_key)
+
     def _mesh(self, raw, qs, model, meter_key=None):
         fmt = ((qs.get("format") or ["gltf"])[0] or "gltf").lower()
         if fmt not in ("gltf", "glb", "obj", "json"):
@@ -364,6 +383,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         d_res = depth.estimate(skel, model=model)
         fit_res = smpl.fit(skel, depth_result=d_res, model=model)
+        want_sb = bool(qs.get("softbody"))
+        try:
+            sb_settle = float((qs.get("softbody_settle") or [0.28])[0])
+        except ValueError:
+            return self._error(400, "invalid softbody_settle")
+        if want_sb and (sb_settle <= 0 or sb_settle > 5.0):
+            return self._error(400, "softbody_settle must be in (0, 5] seconds")
+        sb_res = softbody.simulate_mesh(fit_res, settle_seconds=sb_settle) if want_sb else None
+        sb_report = softbody.compact_report(sb_res) if sb_res is not None else None
+        sb_targets = ([{
+            "name": "NeuralSoftBody",
+            "deltas": sb_res["rest_deltas"],
+            "weight": 1.0,
+        }] if sb_res is not None else None)
         want_tex = bool(qs.get("texture"))
         want_morph = bool(qs.get("morph_targets"))
         try:
@@ -384,6 +417,10 @@ class Handler(BaseHTTPRequestHandler):
                 fit_res["betas"], fit_res["thetas"], fit_res["transl"]
             )
             posed = mesh.skin_mesh(rest_mesh, fk)
+            if sb_res is not None:
+                posed = dict(posed)
+                posed["vertices"] = [tuple(map(float, v)) for v in sb_res["vertices"]]
+                posed["normals"] = mesh._compute_normals(posed["vertices"], posed["faces"])
             payload = {
                 "schema": "slice.smpl.mesh.preview/1.0",
                 "state": fit_res["state"],
@@ -397,6 +434,7 @@ class Handler(BaseHTTPRequestHandler):
                 "joints_3d": [[round(c, 4) for c in p] for p in fk["joints"]],
                 "smpl_joints": list(smpl.SMPL_JOINTS),
                 "smpl_parents": list(smpl.SMPL_PARENTS),
+                "softbody": sb_report,
             }
             if want_morph:
                 m_targets = []
@@ -431,7 +469,8 @@ class Handler(BaseHTTPRequestHandler):
         tex_png = tex_res["png_bytes"] if tex_res is not None else None
         if fmt == "glb":
             blob = mesh.export_skinned_glb(
-                fit_res, texture_png=tex_png, include_morph_targets=want_morph
+                fit_res, texture_png=tex_png, include_morph_targets=want_morph,
+                extra_morph_targets=sb_targets, softbody_report=sb_report,
             )
             return self._bytes(
                 blob, "model/gltf-binary",
@@ -439,14 +478,19 @@ class Handler(BaseHTTPRequestHandler):
                 meter_key=meter_key,
             )
         if fmt == "obj":
-            text = mesh.export_obj(fit_res, posed=not bool(qs.get("rest")))
+            if want_sb and bool(qs.get("rest")):
+                return self._error(400, "softbody OBJ export requires the fitted pose; omit rest=1")
+            text = mesh.export_obj(
+                fit_res, posed=not bool(qs.get("rest")), softbody_result=sb_res,
+            )
             return self._bytes(
                 text.encode("utf-8"), "text/plain; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="slice_body.obj"'},
                 meter_key=meter_key,
             )
         text = mesh.export_skinned_gltf(
-            fit_res, texture_png=tex_png, include_morph_targets=want_morph
+            fit_res, texture_png=tex_png, include_morph_targets=want_morph,
+            extra_morph_targets=sb_targets, softbody_report=sb_report,
         )
         return self._bytes(
             text.encode("utf-8"), "model/gltf+json; charset=utf-8",
@@ -515,6 +559,7 @@ class Handler(BaseHTTPRequestHandler):
                 texture_size=tex_size,
                 include_morph_targets=inc_morph,
                 rest_pose=not posed,
+                include_softbody=bool(qs.get("softbody")),
             )
         except ValueError as e:
             return self._error(400, str(e))
@@ -590,14 +635,31 @@ class Handler(BaseHTTPRequestHandler):
             skels, fps=fps, smooth_window=smooth, model=model,
             lock_feet=lock_feet,
         )
+        want_sb = bool(qs.get("softbody"))
+        try:
+            sb_substeps = int((qs.get("softbody_substeps") or [4])[0])
+        except ValueError:
+            return self._error(400, "invalid softbody_substeps")
+        if want_sb and not 1 <= sb_substeps <= 16:
+            return self._error(400, "softbody_substeps must be between 1 and 16")
+        if want_sb and fmt in ("bvh", "vrma"):
+            return self._error(400, "softbody vertex deformation is only supported for glb, gltf, and json")
+        sb_clip = (
+            softbody.simulate_clip(clip, substeps_per_frame=sb_substeps)
+            if want_sb else None
+        )
         if fmt == "json":
             rest_mesh = mesh.build_mesh(clip["betas"])
             frames_out = []
+            sb_frames = (sb_clip or {}).get("frames") or []
             for fr in clip["frames"]:
                 fk = smpl.forward_kinematics(
                     clip["betas"], fr["thetas"], fr["transl"]
                 )
                 posed = mesh.skin_mesh(rest_mesh, fk)
+                if sb_frames:
+                    posed = dict(posed)
+                    posed["vertices"] = [tuple(map(float, v)) for v in sb_frames[fr["frame"]]["vertices"]]
                 frames_out.append({
                     "frame": fr["frame"],
                     "time_s": fr["time_s"],
@@ -616,6 +678,7 @@ class Handler(BaseHTTPRequestHandler):
                 "smpl_joints": list(smpl.SMPL_JOINTS),
                 "smpl_parents": list(smpl.SMPL_PARENTS),
                 "foot_lock": clip.get("foot_lock"),
+                "softbody": softbody.compact_report(sb_clip) if sb_clip is not None else None,
                 "frames": frames_out,
             }
             return self._json(payload, meter_key=meter_key)
@@ -635,13 +698,13 @@ class Handler(BaseHTTPRequestHandler):
                 meter_key=meter_key,
             )
         if fmt == "gltf":
-            text = anim3d.export_animated_gltf(clip)
+            text = anim3d.export_animated_gltf(clip, softbody_result=sb_clip)
             return self._bytes(
                 text.encode("utf-8"), "model/gltf+json; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="slice_motion.gltf"'},
                 meter_key=meter_key,
             )
-        blob = anim3d.export_animated_glb(clip)
+        blob = anim3d.export_animated_glb(clip, softbody_result=sb_clip)
         return self._bytes(
             blob, "model/gltf-binary",
             headers={"Content-Disposition": 'attachment; filename="slice_motion.glb"'},
@@ -668,7 +731,10 @@ class Handler(BaseHTTPRequestHandler):
 
         buf = io.BytesIO()
         with tempfile.TemporaryDirectory() as td:
-            unity.export_unity_package(payload, td, fps=fps, model=model)
+            unity.export_unity_package(
+                payload, td, fps=fps, model=model,
+                include_softbody=bool(qs.get("softbody")),
+            )
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 for root, _, files in os.walk(td):
                     for fname in sorted(files):
@@ -693,6 +759,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "invalid top_k or min_separation parameter")
         if not 1 <= top_k <= 16 or min_sep < 0:
             return self._error(400, "top_k must be 1..16 and min_separation >= 0")
+        try:
+            sb_substeps = int((qs.get("softbody_substeps") or [4])[0])
+        except ValueError:
+            return self._error(400, "invalid softbody_substeps")
+        if not 1 <= sb_substeps <= 16:
+            return self._error(400, "softbody_substeps must be between 1 and 16")
+        want_sb = bool(qs.get("softbody"))
 
         est = (pipeline.ROBUST_ESTIMATOR if qs.get("robust")
                else pipeline.ESTIMATOR)
@@ -744,13 +817,21 @@ class Handler(BaseHTTPRequestHandler):
             if fmt == "json":
                 return self._json(anim_scene, meter_key=meter_key)
             if fmt == "gltf":
-                text = scene3d.export_animated_scene_gltf(anim_scene)
+                text = scene3d.export_animated_scene_gltf(
+                    anim_scene,
+                    include_softbody=want_sb,
+                    softbody_substeps=sb_substeps,
+                )
                 return self._bytes(
                     text.encode("utf-8"), "model/gltf+json; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="slice_scene_anim.gltf"'},
                     meter_key=meter_key,
                 )
-            blob = scene3d.export_animated_scene_glb(anim_scene)
+            blob = scene3d.export_animated_scene_glb(
+                anim_scene,
+                include_softbody=want_sb,
+                softbody_substeps=sb_substeps,
+            )
             return self._bytes(
                 blob, "model/gltf-binary",
                 headers={"Content-Disposition": 'attachment; filename="slice_scene_anim.glb"'},
@@ -780,6 +861,11 @@ class Handler(BaseHTTPRequestHandler):
                     fit_res["betas"], fit_res["thetas"], fit_res["transl"]
                 )
                 posed = mesh.skin_mesh(rest_mesh, fk)
+                sb_res = None
+                if want_sb:
+                    sb_res = softbody.simulate_mesh(fit_res)
+                    posed = dict(posed)
+                    posed["vertices"] = [tuple(map(float, v)) for v in sb_res["vertices"]]
                 rgba = palette[idx % len(palette)]
                 people_out.append({
                     "index": p["index"],
@@ -793,6 +879,7 @@ class Handler(BaseHTTPRequestHandler):
                     "vertices": [[round(c, 4) for c in v] for v in posed["vertices"]],
                     "faces": [list(f) for f in posed["faces"]],
                     "joints_3d": [[round(c, 4) for c in pt] for pt in fk["joints"]],
+                    "softbody": softbody.compact_report(sb_res) if sb_res is not None else None,
                 })
             payload = {
                 "schema": "slice.scene3d.preview/1.0",
@@ -807,20 +894,20 @@ class Handler(BaseHTTPRequestHandler):
             }
             return self._json(payload, meter_key=meter_key)
         if fmt == "obj":
-            text = scene3d.export_scene_obj(scene)
+            text = scene3d.export_scene_obj(scene, include_softbody=want_sb)
             return self._bytes(
                 text.encode("utf-8"), "text/plain; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="slice_scene.obj"'},
                 meter_key=meter_key,
             )
         if fmt == "gltf":
-            text = scene3d.export_scene_gltf(scene)
+            text = scene3d.export_scene_gltf(scene, include_softbody=want_sb)
             return self._bytes(
                 text.encode("utf-8"), "model/gltf+json; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="slice_scene.gltf"'},
                 meter_key=meter_key,
             )
-        blob = scene3d.export_scene_glb(scene)
+        blob = scene3d.export_scene_glb(scene, include_softbody=want_sb)
         return self._bytes(
             blob, "model/gltf-binary",
             headers={"Content-Disposition": 'attachment; filename="slice_scene.glb"'},

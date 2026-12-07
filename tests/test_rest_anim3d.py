@@ -80,6 +80,27 @@ class TestRestAnim3DAndUnity(unittest.TestCase):
             self.assertEqual(len(fr["joints_3d"]), 24)
             self.assertGreater(len(fr["vertices"]), 100)
 
+    def test_anim3d_softbody_json_and_gltf(self):
+        code, _, raw = self._post(
+            "/anim3d?format=json&softbody=1&softbody_substeps=1", self.seq_payload
+        )
+        self.assertEqual(code, 200)
+        doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual(doc["softbody"]["schema"], "slice.softbody.anim/1.0")
+        self.assertGreater(doc["softbody"]["diagnostics"]["max_displacement_m"], 0.0)
+
+        code, _, gltf = self._post(
+            "/anim3d?format=gltf&softbody=1&softbody_substeps=1", self.seq_payload
+        )
+        self.assertEqual(code, 200)
+        gdoc = json.loads(gltf.decode("utf-8"))
+        prim = gdoc["meshes"][0]["primitives"][0]
+        self.assertEqual(len(prim["targets"]), doc["frame_count"])
+        self.assertTrue(any(
+            ch["target"]["path"] == "weights"
+            for ch in gdoc["animations"][0]["channels"]
+        ))
+
     def test_anim3d_glb_gltf_and_bvh(self):
         code, hdrs, glb = self._post("/anim3d?format=glb", self.seq_payload)
         self.assertEqual(code, 200)
@@ -105,7 +126,7 @@ class TestRestAnim3DAndUnity(unittest.TestCase):
     def test_unity_static_and_animated_zip(self):
         # Single static image -> Unity ZIP
         code, hdrs, zbytes = self._post(
-            "/unity", self.pngs[0], ctype="application/octet-stream"
+            "/unity?softbody=1", self.pngs[0], ctype="application/octet-stream"
         )
         self.assertEqual(code, 200)
         self.assertIn("application/zip", hdrs.get("Content-Type", ""))
@@ -116,6 +137,7 @@ class TestRestAnim3DAndUnity(unittest.TestCase):
             self.assertIn("slice_humanoid.json", names)
             self.assertIn("Editor/SliceHumanoidPostprocessor.cs", names)
             self.assertIn("README_UNITY.md", names)
+            self.assertIn("neural_softbody.json", names)
             hjson = json.loads(zf.read("slice_humanoid.json").decode("utf-8"))
             self.assertFalse(hjson["unity_editor_verified"])
 

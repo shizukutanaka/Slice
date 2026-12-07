@@ -156,6 +156,10 @@ class TestRestAnim3DAndUnity(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 400)
 
         with self.assertRaises(HTTPError) as ctx:
+            self._post("/anim3d?format=gltf&softbody=1&softbody_basis=129", self.seq_payload)
+        self.assertEqual(ctx.exception.code, 400)
+
+        with self.assertRaises(HTTPError) as ctx:
             self._post("/anim3d?format=json", b"not-json")
         self.assertEqual(ctx.exception.code, 400)
 

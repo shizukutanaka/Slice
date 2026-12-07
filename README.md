@@ -72,6 +72,8 @@ python3 -m slice mesh person.png --softbody --format glb -o body.glb
 python3 -m slice softbody person.png -o softbody.json
 python3 -m slice scene3d group.png --softbody --format glb -o scene.glb
 python3 -m slice vrm person.png --softbody -o avatar.vrm
+# Animated soft-body GLBs compress long morph-target sequences by default;
+# use --softbody-basis 0 for exact one-target-per-frame output.
 ```
 
 Pipeline: Import → Pose (silhouette estimation) → Skeleton →
@@ -298,7 +300,7 @@ Import → Pose(シルエット推定) → Skeleton
 
 `lift`（擬似3D） `depth`（単眼3D幾何深度推定・`DepthEstimator`ポート）
 `smpl`（SMPL-24 θ/βフィッティング） `mesh`（4ボーンLBSスキニングメッシュ・glTF 2.0/GLB/OBJ出力）
-`softbody`（神経構成モデル付き質点-バネ軟組織物理・glTF morph target）
+`softbody`（神経構成モデル付き質点-バネ軟組織物理・glTF morph target/圧縮basis）
 `anim3d`（複数フレーム3Dアニメーション・GLB/glTF/3D BVH出力） `unity`（Unity Humanoid対応表・C# AssetPostprocessor・パッケージ出力）
 `rig`（骨ツリー） `retarget`（ポーズ転写）
 `ik`（2-bone IK） `scale`（実寸換算） `bvh` / `gltf` / `coco`

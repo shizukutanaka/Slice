@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- softbody/anim3d: 長尺 soft-body アニメーションの glTF/GLB morph payload を圧縮。フレーム別 rest-space morph target 列を中心化しない PCA（deflated power iteration）による `SoftBodyBasis0..N` 直行基底へ変換し、フレームごとの係数を morph `weights` アニメーションとして出力する。圧縮が有益でない場合や品質目標を満たせない場合は exact target を維持し、`--softbody-basis 0` / `softbody_basis=0` でも exact に戻せる。圧縮率と max/mean 絶対誤差・Frobenius 誤差を `morph_compression` メタデータで開示し、CLI/REST の `anim3d`・animated `scene3d`・animated Unity package に適用する。
+
 - softbody: 神経ネットワーク変調つき軟体物理を追加。SMPL-24メッシュ頂点を質点、メッシュ辺を粘弾性バネ、LBS位置を解剖学的アンカーとする mass-spring solver に、局所ひずみ・速度・末端部位度から stiffness/damping/inertia を変調する 6→8→3 MLP を接続。静的 `mesh --softbody` は glTF/GLB に重み1の `NeuralSoftBody` morph target、OBJ/JSON に変形済み頂点を出力し、`anim3d --softbody` は粒子状態をフレーム間で引き継ぐ連続シミュレーションをフレーム別 morph target の `weights` アニメーションとして書き出す。`slice softbody` CLI、`POST /softbody`、`/mesh`・`/anim3d`・`/scene3d`・`/vrm`・`/unity` の `softbody` オプション、ビューアの「神経軟体物理」トグルを接続。全出力は `state:"predicted"` で、同梱MLPは実測学習済みモデルではなく差替・再学習可能な決定的構成プライアであることを開示する（`docs/SOFTBODY.md`）。
 - pose: 胴に癒着した腕の肘・手首を `predicted` として記録する。胴の余剰幅から推定した座標と信頼度は維持しつつ、Knowledge JSON とベンチマークでは分離した腕の観測と区別する。
 - knowledge: `source.name` に入力パスのファイル名部分だけを残す。`slice analyze ~/Pictures/家族/hanako.png` のように渡したパス全体（OS のユーザー名・フォルダ名）が、画像を捨てた後も共有・梱包される Knowledge JSON に残っていた（`batch`/`audit`/`diff`/REST の `X-Image-Name` も同じ `build()` を通るため一括で是正。`/` と `\` の両区切りに対応）。仕様 `docs/KNOWLEDGE_JSON.md` を更新し `tests/test_knowledge_spec.py` で固定。

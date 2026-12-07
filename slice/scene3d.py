@@ -704,6 +704,7 @@ def to_animated_scene_gltf(
     clip_name: str = "SliceSceneMotion",
     include_softbody: bool = False,
     softbody_substeps: int = 4,
+    softbody_basis: int = 12,
 ) -> dict:
     """Combine all tracked animated people into one multi-armature animated glTF 2.0 dict."""
     people = anim_scene.get("people") or []
@@ -736,6 +737,7 @@ def to_animated_scene_gltf(
             name=p_name,
             clip_name=f"{p_name}_Motion",
             softbody_result=sb_clip,
+            softbody_basis=softbody_basis,
         )
         sub_bin = _decode_embedded_buffer(sub)
 
@@ -880,11 +882,13 @@ def export_animated_scene_gltf(
     clip_name: str = "SliceSceneMotion",
     include_softbody: bool = False,
     softbody_substeps: int = 4,
+    softbody_basis: int = 12,
 ) -> str:
     """Serialize a multi-person animated 3D scene as glTF 2.0 JSON."""
     doc = to_animated_scene_gltf(
         anim_scene, template=template, name=name, clip_name=clip_name,
         include_softbody=include_softbody, softbody_substeps=softbody_substeps,
+        softbody_basis=softbody_basis,
     )
     return json.dumps(doc, indent=2)
 
@@ -897,10 +901,12 @@ def export_animated_scene_glb(
     clip_name: str = "SliceSceneMotion",
     include_softbody: bool = False,
     softbody_substeps: int = 4,
+    softbody_basis: int = 12,
 ) -> bytes:
     """Serialize a multi-person animated 3D scene as binary GLB 2.0."""
     doc = to_animated_scene_gltf(
         anim_scene, template=template, name=name, clip_name=clip_name,
         include_softbody=include_softbody, softbody_substeps=softbody_substeps,
+        softbody_basis=softbody_basis,
     )
     return mesh.pack_glb(doc)

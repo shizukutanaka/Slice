@@ -1,14 +1,27 @@
 """Tests for slice.softbody — neural soft-tissue dynamics and export integration."""
 
+import base64
 import json
 import math
 import os
+import struct
 import tempfile
 import unittest
 
 from slice import anim3d, evaluate, mesh, pose, smpl, softbody
 from slice.skeleton import PREDICTED
 from tests.test_anim3d import _waving_sequence
+
+
+def _gltf_accessor_floats(doc, accessor_index):
+    acc = doc["accessors"][accessor_index]
+    uri = doc["buffers"][0]["uri"]
+    blob = base64.b64decode(uri.split(",", 1)[1])
+    view = doc["bufferViews"][acc["bufferView"]]
+    offset = int(view.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+    ncomp = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}[acc["type"]]
+    count = int(acc["count"]) * ncomp
+    return list(struct.unpack_from(f"<{count}f", blob, offset))
 
 
 def _fit(iterations=5):
@@ -135,6 +148,85 @@ class TestSoftBodySimulation(unittest.TestCase):
         acc = doc["accessors"][sampler["output"]]
         self.assertEqual(acc["count"], 9)
         self.assertEqual(doc["animations"][0]["extras"]["softbody"]["state"], PREDICTED)
+
+    def test_frame_delta_compression_is_low_rank_and_honest(self):
+        frames = []
+        for fi in range(14):
+            a = math.sin(fi * 0.31)
+            b = math.cos(fi * 0.23)
+            frames.append([
+                (0.01 * a, 0.004 * b, 0.0),
+                (0.006 * a + 0.002 * b, 0.0, 0.003 * b),
+                (0.0, 0.005 * a, 0.002 * a - 0.001 * b),
+                (0.002 * b, 0.003 * a, 0.0),
+            ])
+        comp = softbody.compress_frame_deltas(frames, max_basis=5, relative_error=0.0)
+        self.assertIsNotNone(comp)
+        report = comp["report"]
+        self.assertLessEqual(report["basis_count"], 5)
+        self.assertGreater(report["scalar_compression_ratio"], 2.0)
+        self.assertLess(report["max_absolute_error_m"], 1e-10)
+        self.assertEqual(len(comp["coefficients"]), 14)
+        self.assertEqual(len(comp["coefficients"][0]), report["basis_count"])
+        comp2 = softbody.compress_frame_deltas(frames, max_basis=5, relative_error=0.0)
+        self.assertEqual(comp["coefficients"], comp2["coefficients"])
+        flat_basis = [
+            [c for row in basis for c in row]
+            for basis in comp["basis_deltas"]
+        ]
+        for bi, u in enumerate(flat_basis):
+            self.assertAlmostEqual(sum(x * x for x in u), 1.0, places=7)
+            for v in flat_basis[bi + 1:]:
+                self.assertAlmostEqual(sum(x * y for x, y in zip(u, v)), 0.0, places=7)
+        self.assertIsNone(softbody.compress_frame_deltas(frames, max_basis=0))
+        self.assertIsNone(softbody.compress_frame_deltas(frames[:5], max_basis=5, relative_error=0.0))
+        self.assertIsNone(softbody.compress_frame_deltas(frames[:14], max_basis=1, relative_error=0.0))
+        with self.assertRaises(ValueError):
+            softbody.compress_frame_deltas([frames[0], frames[0][:-1]], max_basis=1)
+
+    def test_long_animated_gltf_compresses_softbody_morphs(self):
+        seq = _waving_sequence(14)
+        clip = anim3d.fit_sequence(seq, fps=24.0, smooth_window=1, iterations=4)
+        result = softbody.simulate_clip(clip, substeps_per_frame=1)
+        exact = anim3d.to_animated_gltf(clip, softbody_result=result, softbody_basis=0)
+        doc = anim3d.to_animated_gltf(clip, softbody_result=result, softbody_basis=12)
+        exact_prim = exact["meshes"][0]["primitives"][0]
+        prim = doc["meshes"][0]["primitives"][0]
+        self.assertEqual(len(exact_prim["targets"]), 14)
+        self.assertLess(len(prim["targets"]), 14)
+        names = doc["meshes"][0]["extras"]["targetNames"]
+        self.assertTrue(all(n.startswith("SoftBodyBasis") for n in names))
+
+        weight_channels = [
+            ch for ch in doc["animations"][0]["channels"]
+            if ch["target"]["path"] == "weights"
+        ]
+        sampler = doc["animations"][0]["samplers"][weight_channels[0]["sampler"]]
+        acc = doc["accessors"][sampler["output"]]
+        self.assertEqual(acc["count"], 14 * len(prim["targets"]))
+        self.assertLess(len(doc["buffers"][0]["uri"]), len(exact["buffers"][0]["uri"]))
+
+        expected = softbody.compress_frame_deltas(
+            [fr["rest_deltas"] for fr in result["frames"]], max_basis=12,
+        )
+        weights = _gltf_accessor_floats(doc, sampler["output"])
+        width = len(prim["targets"])
+        for fi, row in enumerate(expected["coefficients"]):
+            got = weights[fi * width:(fi + 1) * width]
+            for a, b in zip(row, got):
+                self.assertAlmostEqual(a, b, places=6)
+        first_target = _gltf_accessor_floats(doc, prim["targets"][0]["POSITION"])
+        first_basis = [c for xyz in expected["basis_deltas"][0] for c in xyz]
+        for a, b in zip(first_basis[:30], first_target[:30]):
+            self.assertAlmostEqual(a, b, places=6)
+
+        report = doc["animations"][0]["extras"]["softbody"]["morph_compression"]
+        self.assertEqual(report["schema"], "slice.softbody.morph-compression/1.0")
+        self.assertEqual(report["frame_count"], 14)
+        self.assertEqual(report["relative_error_target"], 0.005)
+        self.assertGreater(report["scalar_compression_ratio"], 1.0)
+        self.assertLess(report["mean_absolute_error_m"], 0.001)
+        self.assertLess(report["max_absolute_error_m"], 0.01)
 
 
 class TestSoftBodyCLI(unittest.TestCase):

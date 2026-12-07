@@ -105,6 +105,7 @@ metric scene や foot-lock 平面が分かる経路ではその平面を明示�
 
 - 既定の質点・バネ係数は安定性と cm 未満〜数 cm 程度の見た目の変形を優先する。
 - 時間刻みは常に 1/240s 以下へ自動細分化される。`substeps_per_frame` は最小分割数で、大きな加速や長いアニメーションでは増やす。
+- solver hot loop は dependency-free のまま、MLP 推論の固定幅展開、force buffer 再利用、静止アンカー時の rest length 再利用で高速化されている。近似サンプリングや physics 精度の低下ではなく、同じ半implicit Euler計算の Python 実装最適化である。
 - アニメーション morph compression は既定で有効だが近似である。`morph_compression` の
   `relative_error_target` / `relative_frobenius_error`、`mean_absolute_error_m`、`max_absolute_error_m`、
   `scalar_compression_ratio` を確認し、厳密なフレーム別変位が必要なら basis 0 を使う。

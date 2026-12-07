@@ -52,10 +52,6 @@ def _vsub(a: Vec3, b: Vec3) -> Vec3:
     return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
 
 
-def _vscale(a: Vec3, s: float) -> Vec3:
-    return (a[0] * s, a[1] * s, a[2] * s)
-
-
 def _vdot(a: Vec3, b: Vec3) -> float:
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
@@ -165,13 +161,55 @@ class NeuralConstitutiveModel:
             for k in range(self.output_count)
         ]
 
+    def response_scales(self, features: Sequence[float]) -> Tuple[float, float, float]:
+        """Bounded constitutive scales as a tuple, optimized for solver hot loops."""
+        if len(features) != self.input_count:
+            raise ValueError(f"features must have {self.input_count} values")
+        f0 = float(features[0])
+        f1 = float(features[1])
+        f2 = float(features[2])
+        f3 = float(features[3])
+        f4 = float(features[4])
+        f5 = float(features[5])
+        tanh = math.tanh
+        hidden: List[float] = []
+        for row, bias in zip(self.hidden_weights, self.hidden_biases):
+            activation = (
+                row[0] * f0
+                + row[1] * f1
+                + row[2] * f2
+                + row[3] * f3
+                + row[4] * f4
+                + row[5] * f5
+            )
+            hidden.append(tanh(bias + activation))
+        if self.hidden_count == 8:
+            h0, h1, h2, h3, h4, h5, h6, h7 = hidden
+            raw = [
+                bias + (
+                    row[0] * h0 + row[1] * h1 + row[2] * h2 + row[3] * h3
+                    + row[4] * h4 + row[5] * h5 + row[6] * h6 + row[7] * h7
+                )
+                for row, bias in zip(self.output_weights, self.output_biases)
+            ]
+        else:
+            raw = [
+                bias + sum(w * h for w, h in zip(row, hidden))
+                for row, bias in zip(self.output_weights, self.output_biases)
+            ]
+        return (
+            0.90 + 0.35 * tanh(raw[0]),
+            0.90 + 0.30 * tanh(raw[1]),
+            0.90 + 0.35 * tanh(raw[2]),
+        )
+
     def response(self, features: Sequence[float]) -> dict:
         """Bounded constitutive scales for one particle at one instant."""
-        r = self.raw_outputs(features)
+        stiffness, damping, inertia = self.response_scales(features)
         return {
-            "stiffness_scale": 0.90 + 0.35 * math.tanh(r[0]),
-            "damping_scale": 0.90 + 0.30 * math.tanh(r[1]),
-            "inertia_scale": 0.90 + 0.35 * math.tanh(r[2]),
+            "stiffness_scale": stiffness,
+            "damping_scale": damping,
+            "inertia_scale": inertia,
         }
 
     def train(
@@ -352,6 +390,7 @@ class NeuralSoftBodySolver:
 
         self.positions: List[List[float]] = [[0.0, 0.0, 0.0] for _ in range(self.count)]
         self.velocities: List[List[float]] = [[0.0, 0.0, 0.0] for _ in range(self.count)]
+        self._forces: List[List[float]] = [[0.0, 0.0, 0.0] for _ in range(self.count)]
         self._prev_strain = [0.0] * len(self.edges)
 
     def reset(self, positions: Sequence[Vec3]) -> None:
@@ -369,33 +408,51 @@ class NeuralSoftBodySolver:
         positions: Sequence[Sequence[float]],
         rest_lengths: Sequence[float],
         dt: float,
-    ) -> Tuple[List[float], List[float], List[float], List[float]]:
-        strains: List[float] = []
-        strain_rates: List[float] = []
+    ) -> Tuple[List[float], List[float]]:
         mean_abs = [0.0] * self.count
         mean_rate = [0.0] * self.count
+        new_strains: List[float] = []
+        sqrt = math.sqrt
+        inv_dt = 1.0 / max(1e-6, dt)
+        prev_strain = self._prev_strain
         for ei, (a, b) in enumerate(self.edges):
-            d = (
-                positions[b][0] - positions[a][0],
-                positions[b][1] - positions[a][1],
-                positions[b][2] - positions[a][2],
-            )
-            length = _vnorm(d)
+            pa = positions[a]
+            pb = positions[b]
+            dx = pb[0] - pa[0]
+            dy = pb[1] - pa[1]
+            dz = pb[2] - pa[2]
+            length = sqrt(dx * dx + dy * dy + dz * dz)
             rest = max(1e-6, rest_lengths[ei])
             strain = length / rest - 1.0
-            rate = (strain - self._prev_strain[ei]) / max(1e-6, dt)
-            strains.append(strain)
-            strain_rates.append(rate)
-            mean_abs[a] += abs(strain)
-            mean_abs[b] += abs(strain)
-            mean_rate[a] += abs(rate)
-            mean_rate[b] += abs(rate)
+            rate = (strain - prev_strain[ei]) * inv_dt
+            new_strains.append(strain)
+            abs_strain = abs(strain)
+            abs_rate = abs(rate)
+            mean_abs[a] += abs_strain
+            mean_abs[b] += abs_strain
+            mean_rate[a] += abs_rate
+            mean_rate[b] += abs_rate
         for i in range(self.count):
             n = max(1, len(self.incident[i]))
             mean_abs[i] /= n
             mean_rate[i] /= n
-        self._prev_strain = strains
-        return strains, strain_rates, mean_abs, mean_rate
+        self._prev_strain = new_strains
+        return mean_abs, mean_rate
+
+    def anchor_rest_lengths(self, anchors: Sequence[Vec3]) -> List[float]:
+        """Edge rest lengths implied by one anatomical anchor configuration."""
+        if len(anchors) != self.count:
+            raise ValueError("anchors length must match mesh vertices")
+        out: List[float] = []
+        sqrt = math.sqrt
+        for a, b in self.edges:
+            pa = anchors[a]
+            pb = anchors[b]
+            dx = pb[0] - pa[0]
+            dy = pb[1] - pa[1]
+            dz = pb[2] - pa[2]
+            out.append(max(1e-6, sqrt(dx * dx + dy * dy + dz * dz)))
+        return out
 
     def step(
         self,
@@ -403,6 +460,7 @@ class NeuralSoftBodySolver:
         anchors: Sequence[Vec3],
         *,
         gravity: Vec3 = (0.0, -9.81, 0.0),
+        rest_lengths: Optional[Sequence[float]] = None,
     ) -> None:
         """Advance one semi-implicit Euler step toward current anatomical anchors."""
         if dt <= 0.0:
@@ -410,97 +468,135 @@ class NeuralSoftBodySolver:
         if len(anchors) != self.count:
             raise ValueError("anchors length must match mesh vertices")
 
-        rest_lengths = [
-            max(1e-6, _vnorm(_vsub(anchors[b], anchors[a])))
-            for a, b in self.edges
-        ]
-        strains, strain_rates, mean_strain, mean_rate = self._edge_measurements(
+        if rest_lengths is None:
+            rest_lengths = self.anchor_rest_lengths(anchors)
+        elif len(rest_lengths) != len(self.edges):
+            raise ValueError("rest_lengths length must match mesh edges")
+        mean_strain, mean_rate = self._edge_measurements(
             self.positions, rest_lengths, dt,
         )
 
-        responses: List[dict] = []
+        positions = self.positions
+        velocities = self.velocities
+        height_fraction = self.height_fraction
+        extremity_weight = self.extremity_weight
+        model = self.neural_model
+        sqrt = math.sqrt
+        responses: List[Tuple[float, float, float]] = []
         for i in range(self.count):
-            offset = _vsub(self.positions[i], anchors[i])  # type: ignore[arg-type]
-            speed = _vnorm(self.velocities[i])  # type: ignore[arg-type]
-            features = (
-                min(2.5, _vnorm(offset) * 20.0),
+            pi = positions[i]
+            ai = anchors[i]
+            vi = velocities[i]
+            ox = pi[0] - ai[0]
+            oy = pi[1] - ai[1]
+            oz = pi[2] - ai[2]
+            offset_len = sqrt(ox * ox + oy * oy + oz * oz)
+            speed = sqrt(vi[0] * vi[0] + vi[1] * vi[1] + vi[2] * vi[2])
+            responses.append(model.response_scales((
+                min(2.5, offset_len * 20.0),
                 min(2.5, speed * 0.8),
                 min(2.5, mean_strain[i] * 18.0),
                 min(2.5, mean_rate[i] * 0.15),
-                self.height_fraction[i],
-                self.extremity_weight[i],
-            )
-            responses.append(self.neural_model.response(features))
+                height_fraction[i],
+                extremity_weight[i],
+            )))
 
-        forces = [[0.0, 0.0, 0.0] for _ in range(self.count)]
+        forces = self._forces
+        for row in forces:
+            row[0] = 0.0
+            row[1] = 0.0
+            row[2] = 0.0
+        gravity_x, gravity_y, gravity_z = gravity
+        anchor_stiffness = self.anchor_stiffness
+        base_damping = self.damping
         for i in range(self.count):
             mass = self.masses[i]
-            res = responses[i]
+            stiffness_scale, damping_scale, inertia_scale = responses[i]
             # The neural inertia scale acts as a local effective-density/mass
             # modulation. Gravitational force scales with the same effective
             # mass, preserving static sag while changing dynamic lag/overshoot.
-            eff_mass = mass * res["inertia_scale"]
-            forces[i][0] += gravity[0] * eff_mass
-            forces[i][1] += gravity[1] * eff_mass
-            forces[i][2] += gravity[2] * eff_mass
-            damp = self.damping * res["damping_scale"]
-            for c in range(3):
-                forces[i][c] -= damp * self.velocities[i][c]
-                forces[i][c] += (
-                    self.anchor_stiffness
-                    * res["stiffness_scale"]
-                    * (anchors[i][c] - self.positions[i][c])
-                )
+            eff_mass = mass * inertia_scale
+            fi = forces[i]
+            vi = velocities[i]
+            pi = positions[i]
+            ai = anchors[i]
+            fi[0] += gravity_x * eff_mass
+            fi[1] += gravity_y * eff_mass
+            fi[2] += gravity_z * eff_mass
+            damp = base_damping * damping_scale
+            anchor_pull = anchor_stiffness * stiffness_scale
+            fi[0] += anchor_pull * (ai[0] - pi[0]) - damp * vi[0]
+            fi[1] += anchor_pull * (ai[1] - pi[1]) - damp * vi[1]
+            fi[2] += anchor_pull * (ai[2] - pi[2]) - damp * vi[2]
 
+        spring_stiffness = self.spring_stiffness
         for ei, (a, b) in enumerate(self.edges):
-            pa, pb = self.positions[a], self.positions[b]
-            d = (pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2])
-            length = _vnorm(d)
+            pa = positions[a]
+            pb = positions[b]
+            dx = pb[0] - pa[0]
+            dy = pb[1] - pa[1]
+            dz = pb[2] - pa[2]
+            length = sqrt(dx * dx + dy * dy + dz * dz)
             if length < 1e-9:
                 continue
-            direction = _vscale(d, 1.0 / length)
-            extension = length - rest_lengths[ei]
-            rel_v = (
-                self.velocities[b][0] - self.velocities[a][0],
-                self.velocities[b][1] - self.velocities[a][1],
-                self.velocities[b][2] - self.velocities[a][2],
-            )
-            rate_damp = 1.6 * _vdot(rel_v, direction)
-            stiffness = self.spring_stiffness * 0.5 * (
-                responses[a]["stiffness_scale"] + responses[b]["stiffness_scale"]
-            )
-            magnitude = stiffness * extension + rate_damp
-            fx, fy, fz = _vscale(direction, magnitude)
-            forces[a][0] += fx
-            forces[a][1] += fy
-            forces[a][2] += fz
-            forces[b][0] -= fx
-            forces[b][1] -= fy
-            forces[b][2] -= fz
+            inv_length = 1.0 / length
+            ux = dx * inv_length
+            uy = dy * inv_length
+            uz = dz * inv_length
+            va = velocities[a]
+            vb = velocities[b]
+            rvx = vb[0] - va[0]
+            rvy = vb[1] - va[1]
+            rvz = vb[2] - va[2]
+            rate_damp = 1.6 * (rvx * ux + rvy * uy + rvz * uz)
+            stiffness = spring_stiffness * 0.5 * (responses[a][0] + responses[b][0])
+            magnitude = stiffness * (length - rest_lengths[ei]) + rate_damp
+            fx = ux * magnitude
+            fy = uy * magnitude
+            fz = uz * magnitude
+            fa = forces[a]
+            fb = forces[b]
+            fa[0] += fx
+            fa[1] += fy
+            fa[2] += fz
+            fb[0] -= fx
+            fb[1] -= fy
+            fb[2] -= fz
 
+        max_offset = self.max_offset
+        ground_y = self.ground_y
         for i in range(self.count):
-            inv_mass = 1.0 / max(1e-6, self.masses[i] * responses[i]["inertia_scale"])
+            inv_mass = 1.0 / max(1e-6, self.masses[i] * responses[i][2])
+            pi = positions[i]
+            vi = velocities[i]
+            fi = forces[i]
             for c in range(3):
-                self.velocities[i][c] += forces[i][c] * inv_mass * dt
-                self.positions[i][c] += self.velocities[i][c] * dt
+                vi[c] += fi[c] * inv_mass * dt
+                pi[c] += vi[c] * dt
 
             # Soft tissue cannot separate arbitrarily from its anatomical anchor.
             # This projection is a stability constraint, not collision geometry.
-            off = _vsub(self.positions[i], anchors[i])  # type: ignore[arg-type]
-            dist = _vnorm(off)
-            if dist > self.max_offset:
-                scale = self.max_offset / dist
-                for c in range(3):
-                    self.positions[i][c] = anchors[i][c] + off[c] * scale
-                    self.velocities[i][c] *= 0.35
+            ai = anchors[i]
+            ox = pi[0] - ai[0]
+            oy = pi[1] - ai[1]
+            oz = pi[2] - ai[2]
+            dist = sqrt(ox * ox + oy * oy + oz * oz)
+            if dist > max_offset:
+                scale = max_offset / dist
+                pi[0] = ai[0] + ox * scale
+                pi[1] = ai[1] + oy * scale
+                pi[2] = ai[2] + oz * scale
+                vi[0] *= 0.35
+                vi[1] *= 0.35
+                vi[2] *= 0.35
 
             # Floor contact: non-penetration plus strongly damped tangential slip.
-            if self.positions[i][1] < self.ground_y:
-                self.positions[i][1] = self.ground_y
-                if self.velocities[i][1] < 0.0:
-                    self.velocities[i][1] = -self.velocities[i][1] * 0.05
-                self.velocities[i][0] *= 0.72
-                self.velocities[i][2] *= 0.72
+            if pi[1] < ground_y:
+                pi[1] = ground_y
+                if vi[1] < 0.0:
+                    vi[1] = -vi[1] * 0.05
+                vi[0] *= 0.72
+                vi[2] *= 0.72
 
     def positions_tuple(self) -> List[Vec3]:
         return [(p[0], p[1], p[2]) for p in self.positions]
@@ -615,9 +711,10 @@ def simulate_mesh(
     anchors = mesh_mod.skin_mesh(rest_mesh, fk)["vertices"]
     solver = NeuralSoftBodySolver(rest_mesh, neural_model=neural_model, ground_y=ground_y)
     solver.reset(anchors)
+    rest_lengths = solver.anchor_rest_lengths(anchors)
     steps = max(1, int(round(settle_seconds / dt)))
     for _ in range(steps):
-        solver.step(dt, anchors)
+        solver.step(dt, anchors, rest_lengths=rest_lengths)
 
     vertices = solver.positions_tuple()
     displacements = _displacements(vertices, anchors)
@@ -702,8 +799,9 @@ def simulate_clip(
 
     # Brief quasi-static settle on frame zero removes the initial anchor mismatch.
     solver.reset(anchors_seq[0])
+    initial_rest_lengths = solver.anchor_rest_lengths(anchors_seq[0])
     for _ in range(18):
-        solver.step(1.0 / 240.0, anchors_seq[0])
+        solver.step(1.0 / 240.0, anchors_seq[0], rest_lengths=initial_rest_lengths)
 
     frame_results: List[dict] = []
 
@@ -723,16 +821,17 @@ def simulate_clip(
     for fi in range(1, len(frames)):
         prev = anchors_seq[fi - 1]
         cur = anchors_seq[fi]
+        anchors = [[0.0, 0.0, 0.0] for _ in range(solver.count)]
         for sub in range(1, substeps + 1):
             t = sub / float(substeps)
-            anchors = [
-                (
-                    prev[vi][0] * (1.0 - t) + cur[vi][0] * t,
-                    prev[vi][1] * (1.0 - t) + cur[vi][1] * t,
-                    prev[vi][2] * (1.0 - t) + cur[vi][2] * t,
-                )
-                for vi in range(solver.count)
-            ]
+            inv_t = 1.0 - t
+            for vi in range(solver.count):
+                p = prev[vi]
+                c = cur[vi]
+                row = anchors[vi]
+                row[0] = p[0] * inv_t + c[0] * t
+                row[1] = p[1] * inv_t + c[1] * t
+                row[2] = p[2] * inv_t + c[2] * t
             solver.step(dt, anchors)
         capture(fi)
 

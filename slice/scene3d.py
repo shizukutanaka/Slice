@@ -249,7 +249,7 @@ def _static_softbody_kwargs(
     )
     return {
         "extra_morph_targets": [{
-            "name": "NeuralSoftBody",
+            "name": "NeuralSurrogateSoftBody",
             "deltas": result["rest_deltas"],
             "weight": 1.0,
         }],
@@ -407,7 +407,7 @@ def to_scene_gltf(
                 "state": PREDICTED,
                 "person_count": len(people),
                 "basis": scene.get("basis", ""),
-                **({"neural_softbody": softbody_reports} if softbody_reports else {}),
+                **({"neural_surrogate_softbody": softbody_reports} if softbody_reports else {}),
             },
         },
         "scene": 0,
@@ -872,7 +872,7 @@ def to_animated_scene_gltf(
                 "fps": anim_scene.get("fps", 24.0),
                 "n_frames": anim_scene.get("n_frames", 0),
                 "basis": anim_scene.get("basis", ""),
-                **({"neural_softbody": softbody_reports} if softbody_reports else {}),
+                **({"neural_surrogate_softbody": softbody_reports} if softbody_reports else {}),
             },
         },
         "scene": 0,

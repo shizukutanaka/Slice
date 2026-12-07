@@ -108,7 +108,7 @@ class TestRestScene3D(unittest.TestCase):
         for mesh_doc in gdoc["meshes"]:
             self.assertEqual(len(mesh_doc["primitives"][0]["targets"]), 1)
             self.assertEqual(mesh_doc["weights"], [1.0])
-            self.assertEqual(mesh_doc["extras"]["targetNames"], ["NeuralSoftBody"])
+            self.assertEqual(mesh_doc["extras"]["targetNames"], ["NeuralSurrogateSoftBody"])
 
     def test_scene3d_glb_gltf_and_obj(self):
         code, hdrs, blob = self._post("/scene3d?format=glb", self.png_two)

@@ -92,7 +92,7 @@ class TestScene3D(unittest.TestCase):
         for p in people:
             self.assertAlmostEqual(p["bounds_m"]["min"][1], 0.0, places=3)
 
-    def test_scene_gltf_and_obj_include_neural_softbody(self):
+    def test_scene_gltf_and_obj_include_neural_surrogate_softbody(self):
         raw_model = softbody.DEFAULT_MODEL.to_dict()
         raw_model["output_biases"][0] += 0.12
         raw_model["provenance"] = "scene unit-test calibration fixture"
@@ -107,8 +107,8 @@ class TestScene3D(unittest.TestCase):
             prim = mesh_doc["primitives"][0]
             self.assertEqual(len(prim["targets"]), 1)
             self.assertEqual(mesh_doc["weights"], [1.0])
-            self.assertEqual(mesh_doc["extras"]["targetNames"], ["NeuralSoftBody"])
-        reports = doc["asset"]["extras"]["neural_softbody"]
+            self.assertEqual(mesh_doc["extras"]["targetNames"], ["NeuralSurrogateSoftBody"])
+        reports = doc["asset"]["extras"]["neural_surrogate_softbody"]
         self.assertEqual(len(reports), 2)
         self.assertTrue(all(
             r["neural_model"]["provenance"] == "scene unit-test calibration fixture"

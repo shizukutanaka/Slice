@@ -460,7 +460,7 @@ def to_animated_gltf(
         samplers.append({"input": acc_time, "interpolation": "LINEAR", "output": acc_q})
         channels.append({"sampler": s_idx, "target": {"node": j, "path": "rotation"}})
 
-    # Optional neural soft-body vertex animation. Short clips keep one exact
+    # Optional neural surrogate soft-body vertex animation. Short clips keep one exact
     # morph target per frame; suitable longer clips use an orthonormal low-rank
     # basis whose coefficients are animated through the same glTF weights channel.
     if softbody_targets:

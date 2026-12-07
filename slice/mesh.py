@@ -1092,7 +1092,7 @@ def export_obj(
             out_mesh = dict(out_mesh)
             out_mesh["vertices"] = [tuple(map(float, v)) for v in softbody_result["vertices"]]
             out_mesh["normals"] = _compute_normals(out_mesh["vertices"], out_mesh["faces"])
-            out_mesh["basis"] = out_mesh["basis"] + " + neural soft-body deformation"
+            out_mesh["basis"] = out_mesh["basis"] + " + neural surrogate soft-body deformation"
     else:
         out_mesh = rest_mesh
 

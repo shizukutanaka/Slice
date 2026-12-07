@@ -1,9 +1,10 @@
-"""Neural soft-body tissue dynamics for SMPL-24 meshes (pure Python stdlib).
+"""Neural surrogate soft-body tissue dynamics for SMPL-24 meshes (pure Python stdlib).
 
 Slice's mesh is normally rigidly skinned to the SMPL skeleton. This module adds
 a predictive soft-tissue layer on top of Linear Blend Skinning: every mesh vertex
-becomes a particle, mesh edges become viscoelastic springs, skeletal LBS positions
-act as moving anatomical anchors, and a small neural network modulates the
+becomes a particle, mesh edges become viscoelastic springs, the closed surface
+receives a volume-preserving positional constraint, skeletal LBS positions act as
+moving anatomical anchors, and a small neural network surrogate modulates the
 constitutive response (stiffness, damping, and inertial coupling) from local
 strain, strain-rate, speed, body height, and extremity features.
 
@@ -294,6 +295,79 @@ def _vunit(a: Vec3) -> Vec3:
 
 def _mean(vals: Sequence[float]) -> float:
     return sum(vals) / float(len(vals)) if vals else 0.0
+
+
+def mesh_volume(vertices: Sequence[Sequence[float]], faces: Sequence[Sequence[int]]) -> float:
+    """Signed volume enclosed by a consistently oriented triangle mesh."""
+    total = 0.0
+    for face in faces:
+        a = vertices[face[0]]
+        b = vertices[face[1]]
+        c = vertices[face[2]]
+        total += (
+            a[0] * (b[1] * c[2] - b[2] * c[1])
+            - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0])
+        ) / 6.0
+    return total
+
+
+def _mesh_volume_and_gradients(
+    vertices: Sequence[Sequence[float]],
+    faces: Sequence[Sequence[int]],
+    gradients: Optional[List[List[float]]] = None,
+) -> Tuple[float, List[List[float]]]:
+    """Signed mesh volume and its exact per-vertex gradients.
+
+    For signed tetrahedral volume ``a · (b × c) / 6``, the gradients are the
+    cyclic cross products ``(b × c)/6``, ``(c × a)/6``, and ``(a × b)/6``.
+    """
+    if gradients is None:
+        gradients = [[0.0, 0.0, 0.0] for _ in range(len(vertices))]
+    else:
+        if len(gradients) != len(vertices):
+            raise ValueError("gradients length must match vertices")
+        for row in gradients:
+            row[0] = 0.0
+            row[1] = 0.0
+            row[2] = 0.0
+    total = 0.0
+    for face in faces:
+        ia, ib, ic = face[0], face[1], face[2]
+        ax, ay, az = vertices[ia]
+        bx, by, bz = vertices[ib]
+        cx, cy, cz = vertices[ic]
+        bc_x = by * cz - bz * cy
+        bc_y = bz * cx - bx * cz
+        bc_z = bx * cy - by * cx
+        total += ax * bc_x + ay * bc_y + az * bc_z
+
+        ga = gradients[ia]
+        ga[0] += bc_x
+        ga[1] += bc_y
+        ga[2] += bc_z
+
+        ca_x = cy * az - cz * ay
+        ca_y = cz * ax - cx * az
+        ca_z = cx * ay - cy * ax
+        gb = gradients[ib]
+        gb[0] += ca_x
+        gb[1] += ca_y
+        gb[2] += ca_z
+
+        ab_x = ay * bz - az * by
+        ab_y = az * bx - ax * bz
+        ab_z = ax * by - ay * bx
+        gc = gradients[ic]
+        gc[0] += ab_x
+        gc[1] += ab_y
+        gc[2] += ab_z
+    inv_sixth = 1.0 / 6.0
+    for g in gradients:
+        g[0] *= inv_sixth
+        g[1] *= inv_sixth
+        g[2] *= inv_sixth
+    return total * inv_sixth, gradients
 
 
 def _finite_rows(rows: Sequence[Sequence[float]], width: int, label: str) -> List[List[float]]:
@@ -605,8 +679,8 @@ def neural_model_report(model: NeuralConstitutiveModel) -> dict:
     }
 
 
-class NeuralSoftBodySolver:
-    """Mass-spring soft tissue solver constrained to an articulated LBS mesh."""
+class NeuralSurrogateSoftBodySolver:
+    """Volume-preserving mass-spring soft tissue solver on an articulated LBS mesh."""
 
     def __init__(
         self,
@@ -619,6 +693,7 @@ class NeuralSoftBodySolver:
         damping: float = 8.5,
         ground_y: Optional[float] = None,
         max_offset_m: float = 0.16,
+        volume_preservation: float = 1.0,
     ) -> None:
         self.mesh = rest_mesh
         self.neural_model = neural_model or DEFAULT_MODEL
@@ -628,15 +703,32 @@ class NeuralSoftBodySolver:
         self.damping = float(damping)
         self.ground_y = float(ground_y) if ground_y is not None else None
         self.max_offset = max(0.01, float(max_offset_m))
+        volume_preservation = float(volume_preservation)
+        if not math.isfinite(volume_preservation) or not 0.0 <= volume_preservation <= 1.0:
+            raise ValueError("volume_preservation must be in [0, 1]")
+        self.volume_preservation = volume_preservation
 
         vertices = rest_mesh["vertices"]
+        self.faces = [tuple(int(i) for i in face[:3]) for face in rest_mesh["faces"]]
         self.count = len(vertices)
-        edges = set()
-        for face in rest_mesh["faces"]:
+        edge_use = {}
+        edge_orientation = {}
+        for face in self.faces:
             for a, b in ((face[0], face[1]), (face[1], face[2]), (face[2], face[0])):
                 if a != b:
-                    edges.add((min(a, b), max(a, b)))
-        self.edges = sorted(edges)
+                    key = (min(a, b), max(a, b))
+                    edge_use[key] = edge_use.get(key, 0) + 1
+                    sign = 1 if a < b else -1
+                    edge_orientation.setdefault(key, {-1: 0, 1: 0})[sign] += 1
+        self.edges = sorted(edge_use)
+        self.volume_mesh_watertight = bool(self.edges) and all(
+            count == 2 for count in edge_use.values()
+        )
+        self.volume_mesh_consistent = self.volume_mesh_watertight and all(
+            edge_orientation[edge][-1] == 1 and edge_orientation[edge][1] == 1
+            for edge in edge_use
+        )
+        self.volume_mesh_closed = self.volume_mesh_consistent
         self.incident: List[List[int]] = [[] for _ in range(self.count)]
         for ei, (a, b) in enumerate(self.edges):
             self.incident[a].append(ei)
@@ -660,7 +752,9 @@ class NeuralSoftBodySolver:
         self.positions: List[List[float]] = [[0.0, 0.0, 0.0] for _ in range(self.count)]
         self.velocities: List[List[float]] = [[0.0, 0.0, 0.0] for _ in range(self.count)]
         self._forces: List[List[float]] = [[0.0, 0.0, 0.0] for _ in range(self.count)]
+        self._volume_gradients: List[List[float]] = [[0.0, 0.0, 0.0] for _ in range(self.count)]
         self._prev_strain = [0.0] * len(self.edges)
+        self.target_volume: Optional[float] = None
 
     def reset(self, positions: Sequence[Vec3]) -> None:
         self.positions = [[float(x), float(y), float(z)] for x, y, z in positions]
@@ -671,6 +765,45 @@ class NeuralSoftBodySolver:
         # scene/foot-lock plane can pass that plane explicitly.
         if self.ground_y is None:
             self.ground_y = min(p[1] for p in self.positions)
+        target = mesh_volume(self.positions, self.faces)
+        self.target_volume = (
+            target
+            if self.volume_mesh_closed and abs(target) > 1e-12 else None
+        )
+
+    def _enforce_volume_preservation(self) -> None:
+        """Project positions toward the closed mesh's initial enclosed volume.
+
+        Soft tissue is close to incompressible on the timescales Slice renders.
+        Edge springs control deviatoric stretch, but they do not represent the
+        much larger bulk modulus of tissue. This first-order constraint uses the
+        exact volume gradient of the closed surface and redistributes compression
+        over the whole body instead of letting the visual shell collapse.
+
+        `volume_preservation` is the dimensionless projection strength in [0, 1];
+        1 enforces near-incompressibility while 0 disables the constraint for
+        comparison or debugging. Anchor and floor constraints remain authoritative.
+        """
+        if self.volume_preservation <= 0.0 or self.target_volume is None:
+            return
+        volume, gradients = _mesh_volume_and_gradients(
+            self.positions, self.faces, self._volume_gradients,
+        )
+        denominator = 0.0
+        for g in gradients:
+            denominator += g[0] * g[0] + g[1] * g[1] + g[2] * g[2]
+        if denominator < 1e-12:
+            return
+        target = self.target_volume
+        error = volume - target
+        scale = self.volume_preservation * error / denominator
+        for p, g in zip(self.positions, gradients):
+            cx = scale * g[0]
+            cy = scale * g[1]
+            cz = scale * g[2]
+            p[0] -= cx
+            p[1] -= cy
+            p[2] -= cz
 
     def _edge_measurements(
         self,
@@ -722,6 +855,37 @@ class NeuralSoftBodySolver:
             dz = pb[2] - pa[2]
             out.append(max(1e-6, sqrt(dx * dx + dy * dy + dz * dz)))
         return out
+
+    def _enforce_anchor_and_ground_constraints(self, anchors: Sequence[Vec3]) -> None:
+        sqrt = math.sqrt
+        max_offset = self.max_offset
+        ground_y = self.ground_y
+        for i in range(self.count):
+            pi = self.positions[i]
+            vi = self.velocities[i]
+            # Soft tissue cannot separate arbitrarily from its anatomical anchor.
+            # This projection is a stability constraint, not collision geometry.
+            ai = anchors[i]
+            ox = pi[0] - ai[0]
+            oy = pi[1] - ai[1]
+            oz = pi[2] - ai[2]
+            dist = sqrt(ox * ox + oy * oy + oz * oz)
+            if dist > max_offset:
+                scale = max_offset / dist
+                pi[0] = ai[0] + ox * scale
+                pi[1] = ai[1] + oy * scale
+                pi[2] = ai[2] + oz * scale
+                vi[0] *= 0.35
+                vi[1] *= 0.35
+                vi[2] *= 0.35
+
+            # Floor contact: non-penetration plus strongly damped tangential slip.
+            if pi[1] < ground_y:
+                pi[1] = ground_y
+                if vi[1] < 0.0:
+                    vi[1] = -vi[1] * 0.05
+                vi[0] *= 0.72
+                vi[2] *= 0.72
 
     def step(
         self,
@@ -832,8 +996,6 @@ class NeuralSoftBodySolver:
             fb[1] -= fy
             fb[2] -= fz
 
-        max_offset = self.max_offset
-        ground_y = self.ground_y
         for i in range(self.count):
             inv_mass = 1.0 / max(1e-6, self.masses[i] * responses[i][2])
             pi = positions[i]
@@ -843,29 +1005,24 @@ class NeuralSoftBodySolver:
                 vi[c] += fi[c] * inv_mass * dt
                 pi[c] += vi[c] * dt
 
-            # Soft tissue cannot separate arbitrarily from its anatomical anchor.
-            # This projection is a stability constraint, not collision geometry.
-            ai = anchors[i]
-            ox = pi[0] - ai[0]
-            oy = pi[1] - ai[1]
-            oz = pi[2] - ai[2]
-            dist = sqrt(ox * ox + oy * oy + oz * oz)
-            if dist > max_offset:
-                scale = max_offset / dist
-                pi[0] = ai[0] + ox * scale
-                pi[1] = ai[1] + oy * scale
-                pi[2] = ai[2] + oz * scale
-                vi[0] *= 0.35
-                vi[1] *= 0.35
-                vi[2] *= 0.35
+        self._enforce_anchor_and_ground_constraints(anchors)
+        if self.volume_preservation > 0.0 and self.target_volume is not None:
+            self._enforce_volume_preservation()
+            # Volume redistribution can push a vertex across the anatomical or floor
+            # constraint boundary. Re-apply those hard constraints; a second pass is
+            # cheaper and more stable than iterating the coupled nonlinear system.
+            self._enforce_anchor_and_ground_constraints(anchors)
 
-            # Floor contact: non-penetration plus strongly damped tangential slip.
-            if pi[1] < ground_y:
-                pi[1] = ground_y
-                if vi[1] < 0.0:
-                    vi[1] = -vi[1] * 0.05
-                vi[0] *= 0.72
-                vi[2] *= 0.72
+    def volume_constraint_report(self) -> str:
+        if not self.volume_mesh_watertight:
+            return "unavailable_open_mesh"
+        if not self.volume_mesh_consistent:
+            return "unavailable_inconsistent_winding"
+        if self.target_volume is None:
+            return "none"
+        if self.volume_preservation <= 0.0:
+            return "disabled"
+        return "closed_surface_projection"
 
     def positions_tuple(self) -> List[Vec3]:
         return [(p[0], p[1], p[2]) for p in self.positions]
@@ -967,8 +1124,9 @@ def simulate_mesh(
     settle_seconds: float = 0.28,
     dt: float = 1.0 / 240.0,
     ground_y: Optional[float] = None,
+    volume_preservation: float = 1.0,
 ) -> dict:
-    """Simulate quasi-static neural soft tissue for one SMPL fit.
+    """Simulate quasi-static neural surrogate soft tissue for one SMPL fit.
 
     Returns posed-world deformed vertices, world displacements, rest-space morph
     deltas, and solver diagnostics. The result is suitable for glTF morph-target
@@ -978,7 +1136,12 @@ def simulate_mesh(
         raise ValueError("settle_seconds must be positive")
     rest_mesh, fk = _mesh_and_fk(fit, mesh_data=mesh_data, template=template)
     anchors = mesh_mod.skin_mesh(rest_mesh, fk)["vertices"]
-    solver = NeuralSoftBodySolver(rest_mesh, neural_model=neural_model, ground_y=ground_y)
+    solver = NeuralSurrogateSoftBodySolver(
+        rest_mesh,
+        neural_model=neural_model,
+        ground_y=ground_y,
+        volume_preservation=volume_preservation,
+    )
     solver.reset(anchors)
     rest_lengths = solver.anchor_rest_lengths(anchors)
     steps = max(1, int(round(settle_seconds / dt)))
@@ -989,12 +1152,17 @@ def simulate_mesh(
     displacements = _displacements(vertices, anchors)
     rest_deltas = rest_space_deltas(rest_mesh, fk, displacements)
     diag = _diagnostics(displacements, solver.velocities)
+    final_volume_error_percent = 0.0
+    if solver.target_volume is not None:
+        final_volume_error_percent = 100.0 * (
+            mesh_volume(vertices, solver.faces) - solver.target_volume
+        ) / abs(solver.target_volume)
     return {
         "schema": "slice.softbody/1.0",
         "state": PREDICTED,
         "basis": (
-            "mass-spring soft tissue over LBS skeletal anchors with a neural "
-            "constitutive model; predictive tissue dynamics, not measured deformation"
+            "volume-preserving mass-spring soft tissue over LBS skeletal anchors "
+            "with a neural surrogate constitutive model; predictive tissue dynamics, not measured deformation"
         ),
         "solver": {
             "type": "semi_implicit_euler_mass_spring",
@@ -1004,6 +1172,12 @@ def simulate_mesh(
             "dt_s": round(dt, 7),
             "settle_seconds": round(steps * dt, 5),
             "ground_y_m": round(solver.ground_y, 4),
+            "volume_preservation": solver.volume_preservation,
+            "volume_constraint": solver.volume_constraint_report(),
+            "target_volume_m3": (
+                round(solver.target_volume, 8) if solver.target_volume is not None else None
+            ),
+            "final_volume_error_percent": round(final_volume_error_percent, 5),
         },
         "neural_model": neural_model_report(neural_model or DEFAULT_MODEL),
         "diagnostics": diag,
@@ -1021,8 +1195,9 @@ def simulate_clip(
     neural_model: Optional[NeuralConstitutiveModel] = None,
     substeps_per_frame: int = 4,
     ground_y: Optional[float] = None,
+    volume_preservation: float = 1.0,
 ) -> dict:
-    """Simulate continuous neural soft tissue across an anim3d clip.
+    """Simulate continuous neural surrogate soft tissue across an anim3d clip.
 
     The particle state carries forward across frames, so skeletal acceleration
     produces lag, overshoot, and decaying jiggle instead of independent per-frame
@@ -1047,7 +1222,12 @@ def simulate_clip(
         "transl": frames[0]["transl"],
     }
     rest_mesh, _ = _mesh_and_fk(first_fit, mesh_data=mesh_data, template=template)
-    solver = NeuralSoftBodySolver(rest_mesh, neural_model=neural_model, ground_y=ground_y)
+    solver = NeuralSurrogateSoftBodySolver(
+        rest_mesh,
+        neural_model=neural_model,
+        ground_y=ground_y,
+        volume_preservation=volume_preservation,
+    )
 
     fks: List[dict] = []
     anchors_seq: List[List[Vec3]] = []
@@ -1072,13 +1252,21 @@ def simulate_clip(
     def capture(index: int) -> None:
         vertices = solver.positions_tuple()
         displacements = _displacements(vertices, anchors_seq[index])
+        volume_error_percent = 0.0
+        if solver.target_volume is not None:
+            volume_error_percent = 100.0 * (
+                mesh_volume(vertices, solver.faces) - solver.target_volume
+            ) / abs(solver.target_volume)
         frame_results.append({
             "frame": frames[index]["frame"],
             "time_s": frames[index]["time_s"],
             "vertices": vertices,
             "displacements": displacements,
             "rest_deltas": rest_space_deltas(rest_mesh, fks[index], displacements),
-            "diagnostics": _diagnostics(displacements, solver.velocities),
+            "diagnostics": {
+                **_diagnostics(displacements, solver.velocities),
+                "volume_error_percent": round(volume_error_percent, 5),
+            },
         })
 
     capture(0)
@@ -1101,12 +1289,15 @@ def simulate_clip(
 
     max_disp = max(fr["diagnostics"]["max_displacement_m"] for fr in frame_results)
     mean_disp = _mean([fr["diagnostics"]["mean_displacement_m"] for fr in frame_results])
+    max_abs_volume_error = max(
+        abs(fr["diagnostics"]["volume_error_percent"]) for fr in frame_results
+    )
     return {
         "schema": "slice.softbody.anim/1.0",
         "state": PREDICTED,
         "basis": (
-            "continuous mass-spring soft tissue over animated LBS skeletal anchors "
-            "with neural constitutive modulation; predictive, not measured"
+            "continuous volume-preserving mass-spring soft tissue over animated LBS "
+            "skeletal anchors with neural surrogate constitutive modulation; predictive, not measured"
         ),
         "solver": {
             "type": "semi_implicit_euler_mass_spring",
@@ -1116,6 +1307,12 @@ def simulate_clip(
             "substeps_per_frame": substeps,
             "dt_s": round(dt, 7),
             "ground_y_m": round(solver.ground_y, 4),
+            "volume_preservation": solver.volume_preservation,
+            "volume_constraint": solver.volume_constraint_report(),
+            "target_volume_m3": (
+                round(solver.target_volume, 8) if solver.target_volume is not None else None
+            ),
+            "max_abs_volume_error_percent": round(max_abs_volume_error, 5),
         },
         "neural_model": neural_model_report(neural_model or DEFAULT_MODEL),
         "diagnostics": {

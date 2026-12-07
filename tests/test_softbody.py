@@ -84,6 +84,39 @@ class TestNeuralConstitutiveModel(unittest.TestCase):
         self.assertIn("supervised training in Slice", model.provenance)
         self.assertEqual(model.to_dict()["provenance"], model.provenance)
 
+    def test_training_sample_parsing_loss_and_split_validation(self):
+        doc = {
+            "schema": "slice.neural-constitutive-samples/1.0",
+            "provenance": "unit-test measured fixture",
+            "samples": [
+                {"input": [0.0, 0.0, 0.0, 0.0, 0.5, 0.0], "target": [0.7, 1.0, 0.8]},
+                {"input": [1.0, 1.0, 1.0, 1.0, 0.5, 1.0], "target": [1.1, 1.1, 1.1]},
+                [[0.2, 0.1, 0.2, 0.1, 0.5, 0.2], [0.9, 0.9, 0.9]],
+                [[0.8, 0.9, 0.8, 0.9, 0.5, 0.8], [1.0, 1.0, 1.0]],
+            ],
+        }
+        samples, provenance = softbody.parse_training_samples(doc)
+        self.assertEqual(provenance, "unit-test measured fixture")
+        self.assertEqual(len(samples), 4)
+        self.assertGreater(softbody.training_loss(softbody.DEFAULT_MODEL, samples), 0.0)
+        train, val = softbody.split_training_samples(samples, 0.25, seed=3)
+        self.assertEqual((len(train), len(val)), (3, 1))
+        train2, val2 = softbody.split_training_samples(samples, 0.25, seed=3)
+        self.assertEqual((train, val), (train2, val2))
+
+        bad = dict(doc)
+        bad["samples"] = [{"input": [0.0] * 6, "target": [1.4, 1.0, 1.0]}]
+        with self.assertRaisesRegex(ValueError, "outside reachable range"):
+            softbody.parse_training_samples(bad)
+        bad = dict(doc)
+        bad["samples"] = [{"input": [float("nan")] * 6, "target": [1.0, 1.0, 1.0]}]
+        with self.assertRaisesRegex(ValueError, "finite"):
+            softbody.parse_training_samples(bad)
+        with self.assertRaisesRegex(ValueError, "unsupported neural training sample schema"):
+            softbody.parse_training_samples({"schema": "other", "samples": doc["samples"]})
+        with self.assertRaisesRegex(ValueError, "positive and finite"):
+            softbody.NeuralConstitutiveModel().train(samples, epochs=1, learning_rate=float("nan"))
+
     def test_custom_model_provenance_and_fingerprint_in_result(self):
         raw = softbody.DEFAULT_MODEL.to_dict()
         raw["output_biases"][0] += 0.12
@@ -314,6 +347,86 @@ class TestSoftBodyCLI(unittest.TestCase):
             self.assertEqual(doc["schema"], "slice.softbody/1.0")
             self.assertEqual(doc["state"], PREDICTED)
             self.assertGreater(doc["diagnostics"]["max_displacement_m"], 0.0)
+
+    def test_softbody_train_cli_writes_calibrated_model_and_report(self):
+        from slice import __main__ as cli
+        import contextlib
+        import io
+
+        samples = []
+        for i in range(8):
+            if i % 2:
+                x = [1.0, 1.0, 1.0, 1.0, 0.5, 1.0]
+                y = [1.1, 1.1, 1.1]
+            else:
+                x = [0.0, 0.0, 0.0, 0.0, 0.5, 0.0]
+                y = [0.7, 1.0, 0.8]
+            samples.append({"input": x, "target": y})
+        doc = {
+            "schema": "slice.neural-constitutive-samples/1.0",
+            "provenance": "unit-test training measurements",
+            "samples": samples,
+        }
+        with tempfile.TemporaryDirectory() as td:
+            sample_path = os.path.join(td, "samples.json")
+            model_path = os.path.join(td, "calibrated.json")
+            with open(sample_path, "w", encoding="utf-8") as f:
+                json.dump(doc, f)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = cli.main([
+                    "softbody-train", sample_path, "-o", model_path,
+                    "--epochs", "8", "--learning-rate", "0.03",
+                    "--seed", "3", "--validation-fraction", "0.25",
+                ])
+            self.assertEqual(rc, 0, stderr.getvalue())
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report["schema"], "slice.neural-constitutive-training/1.0")
+            self.assertEqual((report["train_count"], report["validation_count"]), (6, 2))
+            self.assertLess(report["final_train_loss"], report["initial_train_loss"])
+            self.assertRegex(report["fingerprint_sha256"], r"^[0-9a-f]{64}$")
+            with open(model_path, encoding="utf-8") as f:
+                model_doc = json.load(f)
+            self.assertEqual(model_doc["schema"], "slice.neural-constitutive/1.0")
+            self.assertIn("unit-test training measurements", model_doc["provenance"])
+            self.assertEqual(model_doc["training"]["validation_count"], 2)
+            self.assertLess(
+                model_doc["training"]["final_train_loss"],
+                model_doc["training"]["initial_train_loss"],
+            )
+            model = softbody.NeuralConstitutiveModel.from_dict(model_doc)
+            self.assertEqual(
+                softbody.neural_model_report(model)["fingerprint_sha256"],
+                report["fingerprint_sha256"],
+            )
+
+            continued_path = os.path.join(td, "continued.json")
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = cli.main([
+                    "softbody-train", sample_path, "-o", continued_path,
+                    "--base-model", model_path, "--epochs", "1",
+                    "--validation-fraction", "0",
+                ])
+            self.assertEqual(rc, 0, stderr.getvalue())
+            continued_report = json.loads(stdout.getvalue())
+            self.assertEqual(
+                continued_report["base_fingerprint_sha256"],
+                report["fingerprint_sha256"],
+            )
+            self.assertEqual(continued_report["validation_count"], 0)
+            self.assertIsNone(continued_report["final_validation_loss"])
+
+            bad_path = os.path.join(td, "bad.json")
+            bad = dict(doc)
+            bad["samples"] = [{"input": [0.0] * 6, "target": [1.4, 1.0, 1.0]}]
+            with open(bad_path, "w", encoding="utf-8") as f:
+                json.dump(bad, f)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = cli.main(["softbody-train", bad_path, "-o", model_path])
+            self.assertEqual(rc, 2)
+            self.assertIn("outside reachable range", stderr.getvalue())
 
     def test_mesh_and_anim3d_cli_accept_custom_neural_model(self):
         from slice import __main__ as cli, bitmap

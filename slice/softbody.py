@@ -43,6 +43,118 @@ OUTPUT_NAMES: Tuple[str, ...] = (
     "damping_scale",
     "inertia_scale",
 )
+TRAINING_SAMPLE_SCHEMA = "slice.neural-constitutive-samples/1.0"
+OUTPUT_RANGES: Tuple[Tuple[float, float], ...] = (
+    (0.55, 1.25),
+    (0.60, 1.20),
+    (0.55, 1.25),
+)
+
+
+def _finite_vector(value: object, length: int, label: str) -> List[float]:
+    if not isinstance(value, (list, tuple)) or len(value) != length:
+        raise ValueError(f"{label} must be a list of {length} numbers")
+    try:
+        out = [float(x) for x in value]
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be a list of {length} numbers") from None
+    if not all(math.isfinite(x) for x in out):
+        raise ValueError(f"{label} values must be finite")
+    return out
+
+
+def validate_training_sample(sample: object) -> Tuple[List[float], List[float]]:
+    """Validate one constitutive training sample and return `(input, target)`.
+
+    Accepted forms are `{"input": [...6...], "target": [...3...]}` (or the
+    plural key names) and the compact pair `[input, target]`. Targets are
+    constrained to the network's physically reachable output ranges.
+    """
+    if isinstance(sample, dict):
+        x_raw = sample.get("input", sample.get("inputs"))
+        y_raw = sample.get("target", sample.get("targets"))
+    elif isinstance(sample, (list, tuple)) and len(sample) == 2:
+        x_raw, y_raw = sample
+    else:
+        raise ValueError("sample must be an object or [input, target] pair")
+    x = _finite_vector(x_raw, len(INPUT_NAMES), "sample input")
+    y = _finite_vector(y_raw, len(OUTPUT_NAMES), "sample target")
+    for name, value, (lo, hi) in zip(OUTPUT_NAMES, y, OUTPUT_RANGES):
+        if not lo <= value <= hi:
+            raise ValueError(
+                f"sample target {name}={value} is outside reachable range [{lo}, {hi}]"
+            )
+    return x, y
+
+
+def parse_training_samples(raw: object) -> Tuple[List[Tuple[List[float], List[float]]], Optional[str]]:
+    """Parse a JSON training-set document into validated `(input, target)` pairs.
+
+    The preferred root is an object with schema
+    `slice.neural-constitutive-samples/1.0`, a `samples` list, and an optional
+    `provenance` string. A bare sample list is accepted for small experiments.
+    Returns `(samples, provenance)`.
+    """
+    provenance = None
+    items = raw
+    if isinstance(raw, dict):
+        if raw.get("schema") not in (None, TRAINING_SAMPLE_SCHEMA):
+            raise ValueError("unsupported neural training sample schema")
+        if "samples" not in raw:
+            raise ValueError("training sample document missing samples")
+        items = raw["samples"]
+        prov = raw.get("provenance")
+        if prov is not None:
+            if not isinstance(prov, str) or len(prov.strip()) > 2000:
+                raise ValueError("training sample provenance must be a string of at most 2000 characters")
+            provenance = prov.strip() or None
+    if not isinstance(items, list):
+        raise ValueError("training samples must be a list")
+    if not items:
+        raise ValueError("training samples must not be empty")
+    return [validate_training_sample(item) for item in items], provenance
+
+
+def training_loss(
+    model: "NeuralConstitutiveModel",
+    samples: Sequence[Tuple[Sequence[float], Sequence[float]]],
+) -> float:
+    """Mean squared constitutive-scale loss over validated samples."""
+    data = [validate_training_sample(sample) for sample in samples]
+    if not data:
+        raise ValueError("samples must not be empty")
+    total = 0.0
+    for x, target in data:
+        pred = model.response_scales(x)
+        total += sum((pred[k] - target[k]) ** 2 for k in range(len(OUTPUT_NAMES))) / len(OUTPUT_NAMES)
+    return total / len(data)
+
+
+def split_training_samples(
+    samples: Sequence[Tuple[Sequence[float], Sequence[float]]],
+    validation_fraction: float,
+    *,
+    seed: int = 0,
+) -> Tuple[List[Tuple[List[float], List[float]]], List[Tuple[List[float], List[float]]]]:
+    """Deterministically split validated samples into train/validation partitions."""
+    if not 0.0 <= validation_fraction < 1.0:
+        raise ValueError("validation_fraction must be in [0, 1)")
+    data = [validate_training_sample(sample) for sample in samples]
+    if not data:
+        raise ValueError("samples must not be empty")
+    if validation_fraction == 0.0:
+        return data, []
+    if len(data) < 2:
+        raise ValueError("at least 2 samples are required for validation splitting")
+    indices = list(range(len(data)))
+    random.Random(seed).shuffle(indices)
+    n_val = max(1, int(round(len(data) * validation_fraction)))
+    if n_val >= len(data):
+        raise ValueError("validation split leaves no training samples")
+    val_idx = set(indices[:n_val])
+    train = [sample for i, sample in enumerate(data) if i not in val_idx]
+    val = [sample for i, sample in enumerate(data) if i in val_idx]
+    return train, val
 
 
 def _vadd(a: Vec3, b: Vec3) -> Vec3:
@@ -237,17 +349,11 @@ class NeuralConstitutiveModel:
         """
         if epochs <= 0:
             raise ValueError("epochs must be positive")
-        if learning_rate <= 0:
-            raise ValueError("learning_rate must be positive")
-        data = [
-            ([float(x) for x in x_in], [float(y) for y in y_out])
-            for x_in, y_out in samples
-        ]
+        if not math.isfinite(learning_rate) or learning_rate <= 0:
+            raise ValueError("learning_rate must be positive and finite")
+        data = [validate_training_sample(sample) for sample in samples]
         if not data:
             raise ValueError("samples must not be empty")
-        for x_in, y_out in data:
-            if len(x_in) != self.input_count or len(y_out) != self.output_count:
-                raise ValueError("sample shapes must be 6 inputs and 3 outputs")
         rng = random.Random(seed)
         losses: List[float] = []
 

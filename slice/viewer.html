@@ -76,6 +76,10 @@
   <label><input type="checkbox" id="showSkel3d" checked> 3D SMPL骨格を表示</label>
   <label><input type="checkbox" id="useTex3d" checked> 写真テクスチャを適用</label>
   <label><input type="checkbox" id="softbody3d"> 神経軟体物理 (Soft-body)</label>
+  <label for="neuralModelFile">校正 neural model JSON（任意）</label>
+  <input id="neuralModelFile" type="file" accept="application/json,.json" style="width:100%;font-size:11px;margin-top:4px;color:#aaa">
+  <div id="neuralModelStatus" style="font-size:11px;color:#888;margin-top:3px">同梱プライアを使用中</div>
+  <button id="clearNeuralModel" class="btn-sec" hidden>同梱プライアに戻す</button>
   <label><input type="checkbox" id="scene3dMode"> 複数人 3D シーン</label>
   <div id="morph3d-ctrl" hidden>
     <div style="font-size:11px;color:#888;margin:6px 0 4px">Shape Keys (SMPL-β)</div>
@@ -127,12 +131,16 @@ const morphCtrl = document.getElementById('morph3d-ctrl');
 const morphSlidersEl = document.getElementById('morph3d-sliders');
 const useTex3dEl = document.getElementById('useTex3d');
 const softbody3dEl = document.getElementById('softbody3d');
+const neuralModelFileEl = document.getElementById('neuralModelFile');
+const neuralModelStatusEl = document.getElementById('neuralModelStatus');
+const clearNeuralModelBtn = document.getElementById('clearNeuralModel');
 const lockFeet3dEl = document.getElementById('lockFeet3d');
 const scrub3d = document.getElementById('scrub3d');
 const play3dBtn = document.getElementById('play3d');
 let doc = null, img = new Image(), imgURL = null, lastBlob = null;
 let meshData = null, sceneData = null, animClip = null, animFramesB64 = null;
 let morphWeights = {};
+let neuralModelJson = null, neuralModelName = '';
 let animIdx = 0, animPlaying = false, animRaf = 0, animLastTs = 0;
 let viewMode = '2d';
 let yaw = 0.42, pitch = 0.14, zoom = 2.65, dragging = false, lastX = 0, lastY = 0;
@@ -149,13 +157,72 @@ document.getElementById('showSkel3d').onchange = () => viewMode === '3d' && draw
 if (useTex3dEl) {
   useTex3dEl.onchange = () => viewMode === '3d' && draw3d();
 }
-if (softbody3dEl) {
-  softbody3dEl.onchange = () => {
-    meshData = null;
-    sceneData = null;
-    if (animFramesB64 && animFramesB64.length > 1) loadAnim3d();
-    else if (viewMode === '3d' && !animClip) loadAndDraw3d();
+function invalidateSoftbodyResults() {
+  meshData = null;
+  sceneData = null;
+  if (animFramesB64 && animFramesB64.length > 1) loadAnim3d();
+  else if (viewMode === '3d' && !animClip) loadAndDraw3d();
+}
+
+function validNeuralModelDoc(raw) {
+  if (!raw || typeof raw !== 'object') return false;
+  if (raw.schema && raw.schema !== 'slice.neural-constitutive/1.0') return false;
+  return Array.isArray(raw.hidden_weights) && Array.isArray(raw.hidden_biases) &&
+    Array.isArray(raw.output_weights) && Array.isArray(raw.output_biases);
+}
+
+function softbodyQuery(prefix = '&') {
+  if (!softbody3dEl || !softbody3dEl.checked) return '';
+  const model = neuralModelJson ? `&neural_model=${encodeURIComponent(neuralModelJson)}` : '';
+  return `${prefix}softbody=1${model}`;
+}
+
+function setNeuralModelStatus(text, isError = false) {
+  if (!neuralModelStatusEl) return;
+  neuralModelStatusEl.textContent = text;
+  neuralModelStatusEl.style.color = isError ? '#ff8a80' : '#888';
+}
+
+if (neuralModelFileEl) {
+  neuralModelFileEl.onchange = async () => {
+    const f = neuralModelFileEl.files && neuralModelFileEl.files[0];
+    if (!f) return;
+    try {
+      if (f.size > 200000) throw new Error('model JSON is too large');
+      const parsed = JSON.parse(await f.text());
+      if (!validNeuralModelDoc(parsed)) throw new Error('invalid neural constitutive model JSON');
+      neuralModelJson = JSON.stringify(parsed);
+      neuralModelName = f.name || 'model.json';
+      const cleanProv = parsed.provenance
+        ? String(parsed.provenance).replace(/\s+/g, ' ').slice(0, 120)
+        : '';
+      const prov = cleanProv ? ` — ${cleanProv}` : ' — provenance unspecified';
+      setNeuralModelStatus(`custom model: ${neuralModelName}${prov}`);
+      if (clearNeuralModelBtn) clearNeuralModelBtn.hidden = false;
+      invalidateSoftbodyResults();
+    } catch (e) {
+      neuralModelJson = null;
+      neuralModelName = '';
+      neuralModelFileEl.value = '';
+      setNeuralModelStatus(`model JSON を読み込めません: ${e.message || e} — 同梱プライアを使用`, true);
+      if (clearNeuralModelBtn) clearNeuralModelBtn.hidden = true;
+      invalidateSoftbodyResults();
+    }
   };
+}
+if (clearNeuralModelBtn) {
+  clearNeuralModelBtn.onclick = () => {
+    neuralModelJson = null;
+    neuralModelName = '';
+    if (neuralModelFileEl) neuralModelFileEl.value = '';
+    setNeuralModelStatus('同梱プライアを使用中');
+    clearNeuralModelBtn.hidden = true;
+    invalidateSoftbodyResults();
+  };
+}
+
+if (softbody3dEl) {
+  softbody3dEl.onchange = invalidateSoftbodyResults;
 }
 if (lockFeet3dEl) {
   lockFeet3dEl.onchange = () => {
@@ -333,7 +400,7 @@ async function loadAndDraw3d() {
     if (morphCtrl) morphCtrl.hidden = true;
     if (!sceneData) {
       document.getElementById('mesh3d-meta').textContent = '複数人 3D シーン構築中…';
-      const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
+      const sb = softbodyQuery();
       const res = await fetch(`/scene3d?format=json${sb}`, { method: 'POST', body: lastBlob });
       const data = await res.json();
       if (data.error) {
@@ -356,7 +423,7 @@ async function loadAndDraw3d() {
   }
   if (!meshData) {
     document.getElementById('mesh3d-meta').textContent = '3D フィット中…';
-    const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
+    const sb = softbodyQuery();
     const res = await fetch(`/mesh?format=json&texture=1&morph_targets=1&texture_size=128${sb}`, {
       method: 'POST',
       body: lastBlob,
@@ -382,7 +449,7 @@ async function loadAndDraw3d() {
 async function loadAnim3d() {
   if (!animFramesB64 || animFramesB64.length < 2) return;
   const lockFeet = lockFeet3dEl && lockFeet3dEl.checked ? 1 : 0;
-  const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
+  const sb = softbodyQuery();
   document.getElementById('mesh3d-meta').textContent =
     `3D アニメーションフィット中 (${animFramesB64.length} frames)…`;
   const res = await fetch(`/anim3d?format=json&fps=12&smooth=3&lock_feet=${lockFeet}${sb}`, {
@@ -462,7 +529,7 @@ function triggerDownload(blob, filename) {
 async function downloadMesh(fmt, filename) {
   if (!lastBlob) return;
   const wantTex = useTex3dEl && useTex3dEl.checked && (fmt === 'glb' || fmt === 'gltf');
-  const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
+  const sb = softbodyQuery();
   const extras = (!isScene3dMode() && (fmt === 'glb' || fmt === 'gltf'))
     ? `&morph_targets=1${wantTex ? '&texture=1' : ''}${sb}`
     : (fmt === 'obj' ? sb : '');
@@ -483,7 +550,7 @@ async function downloadTexturePng() {
 async function downloadVrm() {
   if (!lastBlob) return;
   const wantTex = useTex3dEl && useTex3dEl.checked ? 1 : 0;
-  const sb = softbody3dEl && softbody3dEl.checked ? '&softbody=1' : '';
+  const sb = softbodyQuery();
   const res = await fetch(`/vrm?texture=${wantTex}&morph_targets=1${sb}`, { method: 'POST', body: lastBlob });
   if (!res.ok) return;
   triggerDownload(await res.blob(), 'slice_avatar.vrm');
@@ -492,7 +559,7 @@ async function downloadVrm() {
 async function downloadAnim(fmt, filename) {
   if (!animFramesB64 || animFramesB64.length < 2) return;
   const lockFeet = lockFeet3dEl && lockFeet3dEl.checked ? 1 : 0;
-  const sb = softbody3dEl && softbody3dEl.checked && (fmt === 'glb' || fmt === 'gltf') ? '&softbody=1' : '';
+  const sb = (fmt === 'glb' || fmt === 'gltf') ? softbodyQuery() : '';
   const res = await fetch(`/anim3d?format=${fmt}&fps=12&smooth=3&lock_feet=${lockFeet}${sb}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -511,7 +578,7 @@ async function downloadUnity() {
         body: JSON.stringify({ frames: animFramesB64, fps: 12 }),
       }
     : { method: 'POST', body: lastBlob };
-  const sb = softbody3dEl && softbody3dEl.checked ? '?softbody=1' : '';
+  const sb = softbodyQuery('?');
   const res = await fetch(`/unity${sb}`, opts);
   if (!res.ok) return;
   triggerDownload(await res.blob(), 'slice_unity_package.zip');

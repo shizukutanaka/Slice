@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- softbody/viewer: 校正 neural constitutive model JSON をブラウザ viewer からアップロードできるようにする。3D preview、scene/animation preview、GLB/glTF/OBJ/VRM/Unity/animation download の soft-body request に URL-encoded `neural_model` として伝播し、同梱プライアへ戻す control と invalid/oversized JSON の status 表示を追加する。
+
 - softbody: 外部 neural constitutive model の校正 workflow を追加。`slice softbody-train samples.json -o calibrated.json` が `slice.neural-constitutive-samples/1.0` JSON を検証し、決定的な train/validation split・backpropagation training・validation loss report・model fingerprint/provenance 埋め込みを行う。学習済みモデルは既存の `--neural-model` / REST `neural_model` 経路でそのまま使える。
 
 - softbody: 外部 neural constitutive model を mesh/anim3d/scene3d/VRM/Unity/REST の soft-body 経路へ end-to-end で適用。CLI は各コマンドの `--neural-model`、REST は URL-encoded `neural_model` JSON query parameter を受け付ける。モデル JSON の `provenance` と重みの SHA-256 fingerprint を構造化 export artifact の `neural_model` report に開示し、複数人 scene glTF/GLB でも人物ごとの soft-body report を `asset.extras.neural_softbody` に保持する。外部重みを同梱プライアと偽って表示しない。

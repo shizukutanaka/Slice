@@ -76,6 +76,7 @@ python3 -m slice vrm person.png --softbody -o avatar.vrm
 # --neural-model calibrated.json (mesh/anim3d/scene3d/vrm/unity/softbody)
 # Train calibrated.json from validated JSON samples:
 python3 -m slice softbody-train samples.json -o calibrated.json
+# The local viewer can also upload calibrated.json for soft-body previews/downloads.
 # Animated soft-body GLBs compress long morph-target sequences by default;
 # use --softbody-basis 0 for exact one-target-per-frame output.
 ```

@@ -135,7 +135,7 @@ python3 -m slice anim3d f*.png --softbody --neural-model calibrated.json --forma
 | `POST /scene3d?...&softbody=1&softbody_basis=12` | 複数人メッシュごとの morph target / OBJ / JSON 頂点に適用。長尺 animated scene は basis圧縮 |
 | `POST /vrm?...&softbody=1` | VRM avatar に `NeuralSoftBody` morph target を追加 |
 | `POST /unity?...&softbody=1&softbody_basis=12` | Unity package の GLB/OBJ に適用し `neural_softbody.json` を同梱 |
-| ビューア「神経軟体物理」 | 3D プレビューと GLB/glTF/OBJ ダウンロードに適用 |
+| ビューア「神経軟体物理」 | 3D プレビューと GLB/glTF/OBJ/VRM/Unity/animation download に適用。校正 neural model JSON をアップロードすると全 soft-body request に使う |
 
 REST でも同じモデルを `neural_model` query parameter に URL-encoded JSON として渡せる。
 これは `/softbody`・`/mesh`・`/anim3d`・`/scene3d`・`/vrm`・`/unity` の soft-body 経路で共通である。

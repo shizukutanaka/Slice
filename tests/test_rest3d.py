@@ -179,6 +179,9 @@ class TestRest3D(unittest.TestCase):
         self.assertIn("/mesh?format=json", html)
         self.assertIn("downloadMesh('glb'", html)
         self.assertIn('id="softbody3d"', html)
+        self.assertIn('id="neuralModelFile"', html)
+        self.assertIn('function softbodyQuery', html)
+        self.assertIn('encodeURIComponent(neuralModelJson)', html)
 
 
 if __name__ == "__main__":

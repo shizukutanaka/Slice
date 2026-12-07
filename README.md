@@ -74,6 +74,8 @@ python3 -m slice scene3d group.png --softbody --format glb -o scene.glb
 python3 -m slice vrm person.png --softbody -o avatar.vrm
 # A calibrated constitutive model can replace the bundled prior end to end:
 # --neural-model calibrated.json (mesh/anim3d/scene3d/vrm/unity/softbody)
+# Train calibrated.json from validated JSON samples:
+python3 -m slice softbody-train samples.json -o calibrated.json
 # Animated soft-body GLBs compress long morph-target sequences by default;
 # use --softbody-basis 0 for exact one-target-per-frame output.
 ```
@@ -302,7 +304,7 @@ Import → Pose(シルエット推定) → Skeleton
 
 `lift`（擬似3D） `depth`（単眼3D幾何深度推定・`DepthEstimator`ポート）
 `smpl`（SMPL-24 θ/βフィッティング） `mesh`（4ボーンLBSスキニングメッシュ・glTF 2.0/GLB/OBJ出力）
-`softbody`（神経構成モデル付き質点-バネ軟組織物理・glTF morph target/圧縮basis）
+`softbody`（神経構成モデル付き質点-バネ軟組織物理・glTF morph target/圧縮basis） `softbody-train`（検証付き校正モデル学習）
 `anim3d`（複数フレーム3Dアニメーション・GLB/glTF/3D BVH出力） `unity`（Unity Humanoid対応表・C# AssetPostprocessor・パッケージ出力）
 `rig`（骨ツリー） `retarget`（ポーズ転写）
 `ik`（2-bone IK） `scale`（実寸換算） `bvh` / `gltf` / `coco`

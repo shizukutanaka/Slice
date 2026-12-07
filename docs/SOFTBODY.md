@@ -31,6 +31,44 @@ JSON には任意で `provenance` 文字列を入れられる。export artifact 
 実際に使われた重みの SHA-256 fingerprint と provenance を開示する。外部重みを同梱プライアと
 偽って表示することはなく、provenance が無い外部重みは unspecified として明示される。
 
+## 校正モデルの学習 CLI
+
+校正サンプルがある場合は `softbody-train` が Python コードなしで検証付きの
+custom model JSON を作る。入力は `slice.neural-constitutive-samples/1.0` JSONである。
+
+```json
+{
+  "schema": "slice.neural-constitutive-samples/1.0",
+  "provenance": "laboratory indentation fixture 2026-12-07",
+  "samples": [
+    {
+      "input": [0.1, 0.2, 0.05, 0.1, 0.5, 0.2],
+      "target": [1.0, 0.95, 1.05]
+    }
+  ]
+}
+```
+
+`input` の順序は `INPUT_NAMES` と同じで、solver 内部の正規化済み値である:
+anchor displacement は `min(2.5, offset_m * 20)`、speed は `min(2.5, speed_m_s * 0.8)`、
+mean absolute strain は `min(2.5, strain * 18)`、mean absolute strain rate は
+`min(2.5, rate_per_s * 0.15)`、height fraction と extremity weight は 0..1 である。
+`target` は `OUTPUT_NAMES` 順の倍率で、到達可能範囲は stiffness/inertia が0.55..1.25、
+damping が0.60..1.20である。範囲外・非有限値・形状不正なサンプルは学習前に拒否する。
+
+```bash
+python3 -m slice softbody-train samples.json -o calibrated.json \
+  --epochs 200 --learning-rate 0.02 --validation-fraction 0.2
+python3 -m slice mesh person.png --softbody --neural-model calibrated.json --format glb -o body.glb
+```
+
+stdout の training report は train/validation loss、sample 数、seed、base/final fingerprint を示す。
+同じ train/validation 指標は trained model JSON の `training` object にも残り、重みだけでなく
+校正品質を後から監査できる（`NeuralConstitutiveModel.from_dict()` はこの監査 metadata を無視し、
+重み・provenance だけを読む）。`--base-model existing.json` で既存モデルから継続学習できる。
+`--sample-provenance` は sample JSON の provenance を上書きし、trained model JSON と後続 artifact の
+provenance に残る。validation loss が増えた場合は warning を出すが、採用可否は利用者の校正データ品質に依存する。
+
 ## API
 
 ```python

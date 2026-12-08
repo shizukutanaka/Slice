@@ -1,22 +1,32 @@
-# Neural Soft-Body Physics
+# Neural Surrogate Soft-Body Physics
 
 `slice/softbody.py` は SMPL-24 メッシュの剛体スキニングの上に、予測的な
-軟組織ダイナミクスを重ねる。目的は観測の再構成ではなく、静止画・動画から
+軟組織ダイナミクスを重ねる。正しい名称は neural surrogate soft-body physics
+（神経サロゲート軟体物理）である。小さなニューラルネットワークは実測物理そのものではなく、
+構成則応答を近似する surrogate として使う。目的は観測の再構成ではなく、静止画・動画から
 作った 3D メッシュに、重力・加速度へ自然に応答する柔らかい表面を与えることだ。
+`POST /softbody`・`slice.softbody/1.0` のような短い interface identifier は残し、
+ユーザーが見る morph target・report artifact・viewer/docs の機能名は surrogate へ揃える。
 
 ## 構成
 
 1. **質点系** — メッシュ頂点を質点、メッシュ辺を粘弾性バネとして扱う。
 2. **解剖学的アンカー** — 各頂点の Linear Blend Skinning 位置へ引き戻す。
    骨格に固定された肉そのものではなく、その周囲で有限変形する組織を表す。
-3. **神経構成モデル** — 6入力→8隠れユニット→3出力の小さな MLP が、
+3. **神経サロゲート構成モデル** — 6入力→8隠れユニット→3出力の小さな MLP が、
    局所ひずみ・ひずみ速度・速度・アンカー変位・高さ・末端部位度から
-    stiffness / damping / inertia のスケールを非線形に変調する。
-4. **時間積分** — semi-implicit Euler。床非侵入、摩擦減衰、最大変位制約を持つ。
-5. **glTF 出力** — 変位を逆スキニングして bind/rest 空間の morph target に変換する。
-   静的メッシュでは `NeuralSoftBody` ターゲットに重み 1 を設定し、
+   stiffness / damping / inertia のスケールを非線形に変調する。
+4. **体積保存** — 閉じた triangle mesh の signed volume と、その厳密な頂点勾配から
+   最小ノルム positional projection を各時間刻みで適用する。辺バネだけでは表面が
+   体積を失って潰れるため、生体組織に近い非圧縮性を global constraint として近似する。
+   初期アンカー姿勢の体積を target とし、既定 `volume_preservation=1.0` では長尺クリップでも
+   体積誤差をほぼ 0 に保つ。`0` で無効化でき、開いた mesh や面の向きが矛盾した mesh では自動的に無効になる。
+   内圧・組織内流動を解くものではなく、surface-only の近似である。
+5. **時間積分** — semi-implicit Euler。床非侵入、摩擦減衰、最大変位制約を持つ。
+6. **glTF 出力** — 変位を逆スキニングして bind/rest 空間の morph target に変換する。
+   静的メッシュでは `NeuralSurrogateSoftBody` ターゲットに重み 1 を設定し、
    アニメーションでは morph 変位を `weights` トラックで時間補間する。
-6. **適応 morph basis** — 長いアニメーションではフレーム別ターゲット列を、
+7. **適応 morph basis** — 長いアニメーションではフレーム別ターゲット列を、
    中心化しない PCA（deflated power iteration）による少数の直行基底へ圧縮する。
    これにより GLB の頂点アニメーションペイロードを大幅に減らし、誤差は
    `morph_compression` report に max/mean の絶対誤差メートルで開示する。
@@ -92,13 +102,13 @@ viewer の「校正 samples JSON」に同じ JSON を選択すると、この en
 from slice import mesh, smpl, softbody
 
 fit = smpl.fit(skeleton)
-sb = softbody.simulate_mesh(fit, settle_seconds=0.28)
+sb = softbody.simulate_mesh(fit, settle_seconds=0.28)  # volume_preservation=1.0 が既定
 
 # glTF / GLB: bind 空間 morph target として埋め込む
 gltf_text = mesh.export_skinned_gltf(
     fit,
     extra_morph_targets=[{
-        "name": "NeuralSoftBody",
+        "name": "NeuralSurrogateSoftBody",
         "deltas": sb["rest_deltas"],
         "weight": 1.0,
     }],
@@ -150,15 +160,15 @@ python3 -m slice anim3d f*.png --softbody --neural-model calibrated.json --forma
 | `POST /mesh?...&softbody=1` | JSON 頂点・OBJ 頂点・glTF/GLB morph target に適用 |
 | `POST /anim3d?...&softbody=1&softbody_basis=12` | JSON フレーム頂点と glTF/GLB morph-weight アニメーションに適用。長尺 glTF/GLB は basis圧縮、JSON は exact |
 | `POST /scene3d?...&softbody=1&softbody_basis=12` | 複数人メッシュごとの morph target / OBJ / JSON 頂点に適用。長尺 animated scene は basis圧縮 |
-| `POST /vrm?...&softbody=1` | VRM avatar に `NeuralSoftBody` morph target を追加 |
-| `POST /unity?...&softbody=1&softbody_basis=12` | Unity package の GLB/OBJ に適用し `neural_softbody.json` を同梱 |
+| `POST /vrm?...&softbody=1` | VRM avatar に `NeuralSurrogateSoftBody` morph target を追加 |
+| `POST /unity?...&softbody=1&softbody_basis=12` | Unity package の GLB/OBJ に適用し `neural_surrogate_softbody.json` を同梱 |
 | `POST /softbody-train` | 校正 samples JSON body から検証指標付き trained model JSON を返す。`base_model` で継続学習 |
-| ビューア「神経軟体物理」 | 3D プレビューと GLB/glTF/OBJ/VRM/Unity/animation download に適用。校正 neural model JSON をアップロード、または samples JSON からブラウザ内で学習した model を全 soft-body request に使い、保存できる |
+| ビューア「神経サロゲート軟体物理」 | 3D プレビューと GLB/glTF/OBJ/VRM/Unity/animation download に適用。校正 neural model JSON をアップロード、または samples JSON からブラウザ内で学習した model を全 soft-body request に使い、保存できる |
 
 REST でも同じモデルを `neural_model` query parameter に URL-encoded JSON として渡せる。
 これは `/softbody`・`/mesh`・`/anim3d`・`/scene3d`・`/vrm`・`/unity` の soft-body 経路で共通である。
 Python クライアント例: `urllib.parse.quote(json.dumps(model_json, separators=(",", ":")), safe="")`。
-複数人 scene glTF/GLB では `asset.extras.neural_softbody` に人物ごとの report を保持し、
+複数人 scene glTF/GLB では `asset.extras.neural_surrogate_softbody` に人物ごとの report を保持し、
 アニメーション・VRM・Unity でも同じ fingerprint/provenance を確認できる。
 
 ## 誠実性契約
@@ -174,7 +184,8 @@ metric scene や foot-lock 平面が分かる経路ではその平面を明示�
 
 - 既定の質点・バネ係数は安定性と cm 未満〜数 cm 程度の見た目の変形を優先する。
 - 時間刻みは常に 1/240s 以下へ自動細分化される。`substeps_per_frame` は最小分割数で、大きな加速や長いアニメーションでは増やす。
-- solver hot loop は dependency-free のまま、MLP 推論の固定幅展開、force buffer 再利用、静止アンカー時の rest length 再利用で高速化されている。近似サンプリングや physics 精度の低下ではなく、同じ半implicit Euler計算の Python 実装最適化である。
+- solver report の `target_volume_m3`・`volume_constraint`・`final_volume_error_percent`（動画は frame diagnostics の `volume_error_percent` と summary の `max_abs_volume_error_percent`）で体積保存を監査できる。projection は厳密な体積勾配を使うが、hard anchor/床制約との両立のため誤差は厳密な 0 を保証しない。
+- solver hot loop は dependency-free のまま、MLP 推論の固定幅展開、force buffer 再利用、静止アンカー時の rest length 再利用で高速化されている。体積投影は体積と勾配の1パス計算で、20フレーム fixture でも有限・決定的であることを検証している。
 - アニメーション morph compression は既定で有効だが近似である。`morph_compression` の
   `relative_error_target` / `relative_frobenius_error`、`mean_absolute_error_m`、`max_absolute_error_m`、
   `scalar_compression_ratio` を確認し、厳密なフレーム別変位が必要なら basis 0 を使う。

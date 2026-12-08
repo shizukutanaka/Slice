@@ -108,8 +108,8 @@ Unity での読み込みは未検証。
    中央値コンセンサス β と時間平滑化 θ/平行移動を求め、`animations[0]` 付きの
    スキニング済み GLB/glTF 2.0 および複数フレーム 3D BVH（ZXY オイラー角）を出力可能。
    Blender 5.3.0 ヘッドレスでアニメーション付き GLB と 3D BVH の読み込み・フレーム間移動を検証済み。
-5. **神経軟体物理（`slice/softbody.py`）** — LBS メッシュ頂点を質点化し、
-   メッシュ辺バネ・重力・床接触・骨格アンカーを持つ soft-body solver と、
+5. **神経サロゲート軟体物理（`slice/softbody.py`）** — LBS メッシュ頂点を質点化し、
+   メッシュ辺バネ・重力・床接触・骨格アンカー・閉曲面体積保存制約を持つ soft-body solver と、
    ひずみ/速度/部位特徴から stiffness・damping・inertia を変調する小さな
    ニューラルネットワークを実装。静的メッシュは glTF morph target、
    アニメーションは morph `weights` トラックとして出力できる。長尺アニメーションは

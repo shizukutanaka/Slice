@@ -95,6 +95,8 @@ class TestRest3D(unittest.TestCase):
         self.assertEqual(doc["schema"], "slice.softbody/1.0")
         self.assertEqual(doc["state"], "predicted")
         self.assertGreater(doc["solver"]["particle_count"], 500)
+        self.assertEqual(doc["solver"]["volume_constraint"], "closed_surface_projection")
+        self.assertLess(abs(doc["solver"]["final_volume_error_percent"]), 0.01)
         self.assertGreater(doc["diagnostics"]["max_displacement_m"], 0.0)
 
     def test_softbody_custom_neural_model_query(self):
@@ -195,7 +197,11 @@ class TestRest3D(unittest.TestCase):
         self.assertEqual(code, 200)
         gdoc = json.loads(gltf.decode("utf-8"))
         self.assertEqual(gdoc["meshes"][0]["weights"], [1.0])
-        self.assertEqual(gdoc["meshes"][0]["extras"]["targetNames"], ["NeuralSoftBody"])
+        self.assertEqual(gdoc["meshes"][0]["extras"]["targetNames"], ["NeuralSurrogateSoftBody"])
+        self.assertEqual(
+            gdoc["asset"]["extras"]["softbody"]["solver"]["volume_constraint"],
+            "closed_surface_projection",
+        )
 
     def test_mesh_glb_gltf_and_obj_endpoints(self):
         code, hdrs, glb = self._post("/mesh?format=glb", self.fig_png)

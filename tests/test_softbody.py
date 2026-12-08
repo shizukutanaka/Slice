@@ -159,6 +159,9 @@ class TestSoftBodySimulation(unittest.TestCase):
         self.assertEqual(a["schema"], "slice.softbody/1.0")
         self.assertGreater(a["solver"]["particle_count"], 500)
         self.assertGreater(a["solver"]["spring_count"], 800)
+        self.assertEqual(a["solver"]["volume_preservation"], 1.0)
+        self.assertGreater(a["solver"]["target_volume_m3"], 0.0)
+        self.assertLess(abs(a["solver"]["final_volume_error_percent"]), 0.01)
         self.assertGreater(a["diagnostics"]["max_displacement_m"], 0.0005)
         self.assertLess(a["diagnostics"]["max_displacement_m"], 0.16)
         self.assertEqual(len(a["vertices"]), len(a["rest_deltas"]))
@@ -171,13 +174,90 @@ class TestSoftBodySimulation(unittest.TestCase):
         rest_mesh = mesh.build_mesh(fit["betas"])
         fk = smpl.forward_kinematics(fit["betas"], fit["thetas"], fit["transl"])
         anchors = mesh.skin_mesh(rest_mesh, fk)["vertices"]
-        solver = softbody.NeuralSoftBodySolver(rest_mesh)
+        solver = softbody.NeuralSurrogateSoftBodySolver(rest_mesh)
         lengths = solver.anchor_rest_lengths(anchors)
         self.assertEqual(len(lengths), len(solver.edges))
         self.assertTrue(all(v > 0.0 for v in lengths))
         solver.reset(anchors)
         with self.assertRaises(ValueError):
             solver.step(1.0 / 240.0, anchors, rest_lengths=lengths[:-1])
+        with self.assertRaisesRegex(ValueError, "volume_preservation"):
+            softbody.NeuralSurrogateSoftBodySolver(rest_mesh, volume_preservation=1.1)
+
+    def test_open_mesh_disables_volume_constraint_honestly(self):
+        rest_mesh = mesh.build_mesh([0.0] * 10)
+        open_mesh = dict(rest_mesh)
+        open_mesh["faces"] = rest_mesh["faces"][1:]
+        solver = softbody.NeuralSurrogateSoftBodySolver(open_mesh)
+        positions = [list(v) for v in rest_mesh["vertices"]]
+        solver.reset(positions)
+        self.assertIsNone(solver.target_volume)
+        self.assertEqual(solver.volume_constraint_report(), "unavailable_open_mesh")
+
+        inconsistent = dict(rest_mesh)
+        inconsistent["faces"] = [list(f) for f in rest_mesh["faces"]]
+        inconsistent["faces"][0][1], inconsistent["faces"][0][2] = (
+            inconsistent["faces"][0][2], inconsistent["faces"][0][1],
+        )
+        inconsistent_solver = softbody.NeuralSurrogateSoftBodySolver(inconsistent)
+        inconsistent_solver.reset(positions)
+        self.assertEqual(
+            inconsistent_solver.volume_constraint_report(), "unavailable_inconsistent_winding",
+        )
+
+    def test_mesh_volume_gradient_matches_finite_difference(self):
+        rest_mesh = mesh.build_mesh([0.0] * 10)
+        vertices = [list(v) for v in rest_mesh["vertices"]]
+        volume, gradients = softbody._mesh_volume_and_gradients(
+            vertices, rest_mesh["faces"],
+        )
+        self.assertAlmostEqual(
+            volume, softbody.mesh_volume(vertices, rest_mesh["faces"]), places=12,
+        )
+        eps = 1e-6
+        for vertex_index in (0, 100, 500, 1000):
+            for component in range(3):
+                plus = [row[:] for row in vertices]
+                minus = [row[:] for row in vertices]
+                plus[vertex_index][component] += eps
+                minus[vertex_index][component] -= eps
+                numerical = (
+                    softbody.mesh_volume(plus, rest_mesh["faces"])
+                    - softbody.mesh_volume(minus, rest_mesh["faces"])
+                ) / (2.0 * eps)
+                self.assertAlmostEqual(
+                    gradients[vertex_index][component], numerical, places=10,
+                )
+
+    def test_volume_preservation_limits_dynamic_volume_collapse(self):
+        seq = _waving_sequence(6)
+        clip = anim3d.fit_sequence(seq, fps=24.0, smooth_window=1, iterations=4)
+        free = softbody.simulate_clip(
+            clip, substeps_per_frame=1, volume_preservation=0.0,
+        )
+        preserved = softbody.simulate_clip(
+            clip, substeps_per_frame=1, volume_preservation=1.0,
+        )
+        free_error = max(
+            abs(fr["diagnostics"]["volume_error_percent"]) for fr in free["frames"]
+        )
+        preserved_error = max(
+            abs(fr["diagnostics"]["volume_error_percent"]) for fr in preserved["frames"]
+        )
+        self.assertGreater(free_error, 0.5)
+        self.assertLess(preserved_error, 0.05)
+        self.assertLess(preserved_error, free_error * 0.1)
+        self.assertEqual(preserved["solver"]["volume_preservation"], 1.0)
+        self.assertEqual(preserved["solver"]["volume_constraint"], "closed_surface_projection")
+        self.assertEqual(free["solver"]["volume_constraint"], "disabled")
+        self.assertGreater(preserved["solver"]["target_volume_m3"], 0.0)
+        self.assertEqual(
+            preserved["solver"]["max_abs_volume_error_percent"],
+            round(preserved_error, 5),
+        )
+        self.assertTrue(
+            all(math.isfinite(c) for fr in preserved["frames"] for v in fr["vertices"] for c in v)
+        )
 
     def test_rest_space_delta_inverse_skinning_is_close(self):
         fit = _fit()
@@ -217,7 +297,7 @@ class TestSoftBodySimulation(unittest.TestCase):
         doc = mesh.to_skinned_gltf(
             fit,
             extra_morph_targets=[{
-                "name": "NeuralSoftBody",
+                "name": "NeuralSurrogateSoftBody",
                 "deltas": result["rest_deltas"],
                 "weight": 1.0,
             }],
@@ -226,7 +306,7 @@ class TestSoftBodySimulation(unittest.TestCase):
         prim = doc["meshes"][0]["primitives"][0]
         self.assertEqual(len(prim["targets"]), 1)
         self.assertEqual(doc["meshes"][0]["weights"], [1.0])
-        self.assertEqual(doc["meshes"][0]["extras"]["targetNames"], ["NeuralSoftBody"])
+        self.assertEqual(doc["meshes"][0]["extras"]["targetNames"], ["NeuralSurrogateSoftBody"])
         self.assertEqual(doc["asset"]["extras"]["softbody"]["state"], PREDICTED)
 
     def test_animated_gltf_contains_softbody_weight_animation(self):

@@ -2,19 +2,21 @@
 
 ## [Unreleased]
 
+- softbody: 機能名を neural surrogate soft-body physics（神経サロゲート軟体物理）へ訂正し、export morph target/report artifact 名も `NeuralSurrogateSoftBody` / `neural_surrogate_softbody` へ更新。closed triangle mesh の signed volume と厳密な体積勾配を使う positional projection を solver の既定動作に追加し、辺バネだけでは失われていた生体組織らしい非圧縮性を表面近似で保持する。`volume_preservation` は 0..1 で制御でき、volume target/error/constraint を solver/frame diagnostics に開示する。
+
 - softbody/rest/viewer: `POST /softbody-train` を追加し、CLIと同じ検証付き neural constitutive model 学習を sample JSON body から実行できるようにする。viewer は校正 samples JSON 選択だけで学習（custom model があれば `base_model` 継続学習）し、結果を preview/download へ即適用・保存できる。trained model JSON に train/validation loss・base/final fingerprint・warning metadata を保持する。
 
 - softbody/viewer: 校正 neural constitutive model JSON をブラウザ viewer からアップロードできるようにする。3D preview、scene/animation preview、GLB/glTF/OBJ/VRM/Unity/animation download の soft-body request に URL-encoded `neural_model` として伝播し、同梱プライアへ戻す control と invalid/oversized JSON の status 表示を追加する。
 
 - softbody: 外部 neural constitutive model の校正 workflow を追加。`slice softbody-train samples.json -o calibrated.json` が `slice.neural-constitutive-samples/1.0` JSON を検証し、決定的な train/validation split・backpropagation training・validation loss report・model fingerprint/provenance 埋め込みを行う。学習済みモデルは既存の `--neural-model` / REST `neural_model` 経路でそのまま使える。
 
-- softbody: 外部 neural constitutive model を mesh/anim3d/scene3d/VRM/Unity/REST の soft-body 経路へ end-to-end で適用。CLI は各コマンドの `--neural-model`、REST は URL-encoded `neural_model` JSON query parameter を受け付ける。モデル JSON の `provenance` と重みの SHA-256 fingerprint を構造化 export artifact の `neural_model` report に開示し、複数人 scene glTF/GLB でも人物ごとの soft-body report を `asset.extras.neural_softbody` に保持する。外部重みを同梱プライアと偽って表示しない。
+- softbody: 外部 neural constitutive model を mesh/anim3d/scene3d/VRM/Unity/REST の soft-body 経路へ end-to-end で適用。CLI は各コマンドの `--neural-model`、REST は URL-encoded `neural_model` JSON query parameter を受け付ける。モデル JSON の `provenance` と重みの SHA-256 fingerprint を構造化 export artifact の `neural_model` report に開示し、複数人 scene glTF/GLB でも人物ごとの soft-body report を `asset.extras.neural_surrogate_softbody` に保持する。外部重みを同梱プライアと偽って表示しない。
 
-- softbody: 長尺アニメーションの neural soft-body solver を約2.3倍高速化。MLP推論を固定6入力/8隠れユニット向けに展開し、solver hot loop の tuple/dict 生成・再利用可能な force buffer・静止アンカー時の rest length 計算を削減。物理アルゴリズムは変更せず、14フレーム waving fixture の中央値が約1.77sから0.77sへ改善（開発機計測）。
+- softbody: 長尺アニメーションの neural surrogate soft-body solver を約2.3倍高速化。MLP推論を固定6入力/8隠れユニット向けに展開し、solver hot loop の tuple/dict 生成・再利用可能な force buffer・静止アンカー時の rest length 計算を削減。物理アルゴリズムは変更せず、14フレーム waving fixture の中央値が約1.77sから0.77sへ改善（開発機計測）。
 
 - softbody/anim3d: 長尺 soft-body アニメーションの glTF/GLB morph payload を圧縮。フレーム別 rest-space morph target 列を中心化しない PCA（deflated power iteration）による `SoftBodyBasis0..N` 直行基底へ変換し、フレームごとの係数を morph `weights` アニメーションとして出力する。圧縮が有益でない場合や品質目標を満たせない場合は exact target を維持し、`--softbody-basis 0` / `softbody_basis=0` でも exact に戻せる。圧縮率と max/mean 絶対誤差・Frobenius 誤差を `morph_compression` メタデータで開示し、CLI/REST の `anim3d`・animated `scene3d`・animated Unity package に適用する。
 
-- softbody: 神経ネットワーク変調つき軟体物理を追加。SMPL-24メッシュ頂点を質点、メッシュ辺を粘弾性バネ、LBS位置を解剖学的アンカーとする mass-spring solver に、局所ひずみ・速度・末端部位度から stiffness/damping/inertia を変調する 6→8→3 MLP を接続。静的 `mesh --softbody` は glTF/GLB に重み1の `NeuralSoftBody` morph target、OBJ/JSON に変形済み頂点を出力し、`anim3d --softbody` は粒子状態をフレーム間で引き継ぐ連続シミュレーションをフレーム別 morph target の `weights` アニメーションとして書き出す。`slice softbody` CLI、`POST /softbody`、`/mesh`・`/anim3d`・`/scene3d`・`/vrm`・`/unity` の `softbody` オプション、ビューアの「神経軟体物理」トグルを接続。全出力は `state:"predicted"` で、同梱MLPは実測学習済みモデルではなく差替・再学習可能な決定的構成プライアであることを開示する（`docs/SOFTBODY.md`）。
+- softbody: 神経サロゲート軟体物理を追加。SMPL-24メッシュ頂点を質点、メッシュ辺を粘弾性バネ、LBS位置を解剖学的アンカーとする mass-spring solver に、局所ひずみ・速度・末端部位度から stiffness/damping/inertia を変調する 6→8→3 MLP を接続。静的 `mesh --softbody` は glTF/GLB に重み1の `NeuralSurrogateSoftBody` morph target、OBJ/JSON に変形済み頂点を出力し、`anim3d --softbody` は粒子状態をフレーム間で引き継ぐ連続シミュレーションをフレーム別 morph target の `weights` アニメーションとして書き出す。`slice softbody` CLI、`POST /softbody`、`/mesh`・`/anim3d`・`/scene3d`・`/vrm`・`/unity` の `softbody` オプション、ビューアの「神経サロゲート軟体物理」トグルを接続。全出力は `state:"predicted"` で、同梱MLPは実測学習済みモデルではなく差替・再学習可能な決定的構成プライアであることを開示する（`docs/SOFTBODY.md`）。
 - pose: 胴に癒着した腕の肘・手首を `predicted` として記録する。胴の余剰幅から推定した座標と信頼度は維持しつつ、Knowledge JSON とベンチマークでは分離した腕の観測と区別する。
 - knowledge: `source.name` に入力パスのファイル名部分だけを残す。`slice analyze ~/Pictures/家族/hanako.png` のように渡したパス全体（OS のユーザー名・フォルダ名）が、画像を捨てた後も共有・梱包される Knowledge JSON に残っていた（`batch`/`audit`/`diff`/REST の `X-Image-Name` も同じ `build()` を通るため一括で是正。`/` と `\` の両区切りに対応）。仕様 `docs/KNOWLEDGE_JSON.md` を更新し `tests/test_knowledge_spec.py` で固定。
 - pose: 腕スキャンの分離マージンを2列から1列へ緩和。大判入力では512pxダウンスケールで腕ランと胴端の隙間が1列に圧縮され、肘・手首が全て落ちていた（ベンチマーク large 検出率 0.7778→0.9445、640x960 は全19関節が復帰し `no_observed_wrists` 警告も解消。1200x1800 の左腕はダウンスケールで胴ラン自体に癒着しており、マージンでは回復できない別因として `docs/BENCHMARK.md` に記録）。あわせて腕スキャンの行ランを走査帯域分だけ事前計算して脚到達判定と共用し、再計算を排除（緩和で有効化された股下追跡のコストを相殺し、large の処理時間は従来水準を維持）。

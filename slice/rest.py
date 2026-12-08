@@ -7,7 +7,7 @@
     POST /depth[?model=..&robust=1]  raw image body -> monocular 3D depth JSON
     POST /smpl[?model=..&robust=1]   raw image body -> SMPL-24 theta/beta JSON
     POST /mesh[?format=gltf|glb|obj|json&model=..&robust=1&rest=1&texture=1&morph_targets=1&softbody=1] -> 3D mesh
-    POST /softbody[?model=..&robust=1&settle=0.28&neural_model=<urlencoded-json>] -> neural soft-body simulation JSON
+    POST /softbody[?model=..&robust=1&settle=0.28&neural_model=<urlencoded-json>] -> neural surrogate soft-body simulation JSON
     POST /softbody-train[?epochs=100&learning_rate=0.02&seed=0&validation_fraction=0.2] -> trained neural constitutive model JSON
     POST /texture3d[?size=256&format=png|json&model=..&robust=1] -> baked UV photo texture
     POST /vrm[?texture=1&texture_size=256&morph_targets=1&posed=0&softbody=1&name=..&model=..&robust=1] -> VRM 1.0 avatar (.vrm)
@@ -488,7 +488,7 @@ class Handler(BaseHTTPRequestHandler):
         )
         sb_report = softbody.compact_report(sb_res) if sb_res is not None else None
         sb_targets = ([{
-            "name": "NeuralSoftBody",
+            "name": "NeuralSurrogateSoftBody",
             "deltas": sb_res["rest_deltas"],
             "weight": 1.0,
         }] if sb_res is not None else None)

@@ -12,7 +12,7 @@
     python -m slice calib
         — confidence calibration vs ground-truth fixtures
     python -m slice softbody-train samples.json -o calibrated.json
-        — train a custom neural soft-body constitutive model
+        — train a custom neural surrogate soft-body constitutive model
     python -m slice bias
         — per-joint systematic vs random error on fixtures
     python -m slice consistency <image> [--model M] [--robust]
@@ -977,10 +977,10 @@ def _load_neural_model(path: Optional[str]) -> Optional[softbody.NeuralConstitut
 
 
 def _softbody_target_args(result: dict) -> dict:
-    """glTF morph-target kwargs for a static neural soft-body result."""
+    """glTF morph-target kwargs for a static neural surrogate soft-body result."""
     return {
         "extra_morph_targets": [{
-            "name": "NeuralSoftBody",
+            "name": "NeuralSurrogateSoftBody",
             "deltas": result["rest_deltas"],
             "weight": 1.0,
         }],
@@ -989,7 +989,7 @@ def _softbody_target_args(result: dict) -> dict:
 
 
 def _cmd_softbody(a) -> int:
-    """Simulate neural soft-body tissue deformation for one image."""
+    """Simulate neural surrogate soft-body tissue deformation for one image."""
     est = (pipeline.ROBUST_ESTIMATOR if a.robust
            else pipeline.ESTIMATOR)
     try:
@@ -2265,7 +2265,7 @@ def main(argv=None) -> int:
     ms.add_argument("--morph-targets", action="store_true",
                     help="export 5 SMPL-beta morph targets (Blender Shape Keys / Unity BlendShapes)")
     ms.add_argument("--softbody", action="store_true",
-                    help="add neural soft-body tissue deformation (morph target in glTF/GLB, baked in OBJ)")
+                    help="add neural surrogate soft-body tissue deformation (morph target in glTF/GLB, baked in OBJ)")
     ms.add_argument("--softbody-settle", type=float, default=0.28,
                     help="static soft-body settling time in seconds (default 0.28)")
     ms.add_argument("--neural-model", default=None,
@@ -2275,7 +2275,7 @@ def main(argv=None) -> int:
     ms.set_defaults(fn=_cmd_mesh)
 
     sb = sub.add_parser(
-        "softbody", help="simulate neural soft-body tissue deformation as JSON")
+        "softbody", help="simulate neural surrogate soft-body tissue deformation as JSON")
     sb.add_argument("image")
     sb.add_argument("--model", choices=sorted(BODY_MODELS), default=None)
     sb.add_argument("--robust", action="store_true",
@@ -2329,7 +2329,7 @@ def main(argv=None) -> int:
     vr.add_argument("--posed", action="store_true",
                     help="keep fitted pose instead of VRM 1.0 rest T-pose")
     vr.add_argument("--softbody", action="store_true",
-                    help="add neural soft-body deformation as a weighted morph target")
+                    help="add neural surrogate soft-body deformation as a weighted morph target")
     vr.add_argument("--neural-model", default=None,
                     help="external neural constitutive model JSON path")
     vr.add_argument("-o", "--output", required=True,
@@ -2352,7 +2352,7 @@ def main(argv=None) -> int:
     a3.add_argument("--lock-feet", action="store_true",
                     help="snap lowest foot to ground_y=0 and damp stance foot slide")
     a3.add_argument("--softbody", action="store_true",
-                    help="add continuous neural soft-body vertex animation to glTF/GLB")
+                    help="add continuous neural surrogate soft-body vertex animation to glTF/GLB")
     a3.add_argument("--softbody-substeps", type=int, default=4,
                     help="minimum soft-body solver substeps per frame (default 4; solver stays <=1/240s)")
     a3.add_argument("--softbody-basis", type=_morph_basis_count, default=12,
@@ -2373,7 +2373,7 @@ def main(argv=None) -> int:
     un.add_argument("--fps", type=float, default=24.0,
                     help="animation frame rate for multi-frame input (default 24)")
     un.add_argument("--softbody", action="store_true",
-                    help="include neural soft-body deformation in GLB/OBJ assets")
+                    help="include neural surrogate soft-body deformation in GLB/OBJ assets")
     un.add_argument("--softbody-basis", type=_morph_basis_count, default=12,
                     help="maximum compressed animated soft-body morph basis count (default 12; 0 exact)")
     un.add_argument("--neural-model", default=None,
@@ -2403,7 +2403,7 @@ def main(argv=None) -> int:
     s3.add_argument("--no-lock-feet", action="store_true",
                     help="disable ground-contact foot locking on multi-frame scenes")
     s3.add_argument("--softbody", action="store_true",
-                    help="include neural soft-body deformation in glTF/GLB/OBJ output")
+                    help="include neural surrogate soft-body deformation in glTF/GLB/OBJ output")
     s3.add_argument("--softbody-substeps", type=int, default=4,
                     help="minimum animated soft-body solver substeps per frame (default 4)")
     s3.add_argument("--softbody-basis", type=_morph_basis_count, default=12,

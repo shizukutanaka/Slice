@@ -84,7 +84,7 @@ class TestVrm1Export(unittest.TestCase):
         self.assertIn("neutral", ext["expressions"]["preset"])
         self.assertEqual(len(ext["firstPerson"]["meshAnnotations"]), 1)
 
-    def test_vrm_can_carry_neural_softbody_morph_target(self):
+    def test_vrm_can_carry_neural_surrogate_softbody_morph_target(self):
         raw_model = softbody.DEFAULT_MODEL.to_dict()
         raw_model["output_biases"][0] += 0.12
         raw_model["provenance"] = "vrm unit-test calibration fixture"
@@ -96,13 +96,13 @@ class TestVrm1Export(unittest.TestCase):
         prim = doc["meshes"][0]["primitives"][0]
         self.assertEqual(len(prim["targets"]), 6)
         self.assertEqual(doc["meshes"][0]["weights"][-1], 1.0)
-        self.assertEqual(doc["meshes"][0]["extras"]["targetNames"][-1], "NeuralSoftBody")
+        self.assertEqual(doc["meshes"][0]["extras"]["targetNames"][-1], "NeuralSurrogateSoftBody")
         self.assertEqual(
-            doc["asset"]["extras"]["neural_softbody"]["schema"],
+            doc["asset"]["extras"]["neural_surrogate_softbody"]["schema"],
             "slice.softbody/1.0",
         )
         self.assertEqual(
-            doc["asset"]["extras"]["neural_softbody"]["neural_model"]["provenance"],
+            doc["asset"]["extras"]["neural_surrogate_softbody"]["neural_model"]["provenance"],
             "vrm unit-test calibration fixture",
         )
 
@@ -137,10 +137,10 @@ class TestVrm1Export(unittest.TestCase):
         chunk_len_r, chunk_type_r = struct.unpack_from("<I4s", rblob, 12)
         self.assertEqual(chunk_type_r, b"JSON")
         rdoc = json.loads(rblob[20:20 + chunk_len_r].decode("utf-8"))
-        self.assertEqual(rdoc["meshes"][0]["extras"]["targetNames"][-1], "NeuralSoftBody")
+        self.assertEqual(rdoc["meshes"][0]["extras"]["targetNames"][-1], "NeuralSurrogateSoftBody")
         self.assertEqual(rdoc["meshes"][0]["weights"][-1], 1.0)
         self.assertEqual(
-            rdoc["asset"]["extras"]["neural_softbody"]["neural_model"]["provenance"],
+            rdoc["asset"]["extras"]["neural_surrogate_softbody"]["neural_model"]["provenance"],
             "vrm REST calibration fixture",
         )
 

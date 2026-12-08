@@ -98,7 +98,7 @@ class TestFootLockAndAnimatedScene3D(unittest.TestCase):
             if ch["target"]["path"] == "weights"
         ]
         self.assertEqual(len(weight_channels), 2)
-        reports = doc["asset"]["extras"]["neural_softbody"]
+        reports = doc["asset"]["extras"]["neural_surrogate_softbody"]
         self.assertEqual(len(reports), 2)
         self.assertTrue(all(
             r["neural_model"]["provenance"] == "animated scene calibration fixture"

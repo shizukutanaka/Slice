@@ -94,7 +94,7 @@ def to_vrm_gltf(
             settle_seconds=softbody_settle,
         )
         extra_morph_targets = [{
-            "name": "NeuralSoftBody",
+            "name": "NeuralSurrogateSoftBody",
             "deltas": sb_res["rest_deltas"],
             "weight": 1.0,
         }]
@@ -180,7 +180,7 @@ def to_vrm_gltf(
     extras["rest_pose"] = bool(rest_pose)
     extras["fitted_betas"] = [round(float(b), 4) for b in smpl_fit.get("betas", [])]
     if include_softbody:
-        extras["neural_softbody"] = softbody_report
+        extras["neural_surrogate_softbody"] = softbody_report
     return doc
 
 

@@ -152,10 +152,10 @@ class TestRestAnim3DAndUnity(unittest.TestCase):
             self.assertIn("slice_humanoid.json", names)
             self.assertIn("Editor/SliceHumanoidPostprocessor.cs", names)
             self.assertIn("README_UNITY.md", names)
-            self.assertIn("neural_softbody.json", names)
+            self.assertIn("neural_surrogate_softbody.json", names)
             hjson = json.loads(zf.read("slice_humanoid.json").decode("utf-8"))
             self.assertFalse(hjson["unity_editor_verified"])
-            sbjson = json.loads(zf.read("neural_softbody.json").decode("utf-8"))
+            sbjson = json.loads(zf.read("neural_surrogate_softbody.json").decode("utf-8"))
             self.assertEqual(
                 sbjson["neural_model"]["provenance"],
                 "unity REST calibration fixture",

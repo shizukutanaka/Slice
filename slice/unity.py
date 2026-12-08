@@ -244,7 +244,7 @@ def _unity_readme(has_animation: bool) -> str:
         "- `figure_skinned.obj` — posed static mesh (imports natively into Unity with no packages).\n"
         "- `slice_humanoid.json` — Unity `HumanDescription` mapping (22 SMPL-24 -> Humanoid bones, Z-flipped).\n"
         "- `Editor/SliceHumanoidPostprocessor.cs` — Unity Editor `AssetPostprocessor` auto-configuring Humanoid Avatar.\n"
-        "- `neural_softbody.json` — optional neural soft-body provenance plus morph-compression error/payload report.\n\n"
+        "- `neural_surrogate_softbody.json` — optional neural surrogate soft-body provenance plus morph-compression error/payload report.\n\n"
         "## Quick Import in Unity\n"
         "1. Install **glTFast** (`com.unity.cloud.gltfast`) via Unity Package Manager for `.glb` skinning/animation,\n"
         "   or drop `figure_skinned.obj` directly into `Assets/Slice/` with zero extra packages.\n"
@@ -327,7 +327,7 @@ def export_unity_package(
         if sb_res is not None:
             sb_kwargs = {
                 "extra_morph_targets": [{
-                    "name": "NeuralSoftBody",
+                    "name": "NeuralSurrogateSoftBody",
                     "deltas": sb_res["rest_deltas"],
                     "weight": 1.0,
                 }],
@@ -363,7 +363,7 @@ def export_unity_package(
 
     softbody_path = None
     if include_softbody:
-        softbody_path = os.path.join(out_dir, "neural_softbody.json")
+        softbody_path = os.path.join(out_dir, "neural_surrogate_softbody.json")
         report = softbody.compact_report(sb_clip if is_seq else sb_res)
         if animated_compression_report is not None:
             report["morph_compression"] = animated_compression_report
@@ -380,7 +380,7 @@ def export_unity_package(
         "bvh": bvh_path,
         "bvh_report": bvh_report_path,
         "softbody_report": softbody_path,
-        "neural_softbody": bool(include_softbody),
+        "neural_surrogate_softbody": bool(include_softbody),
         "animated": is_seq,
         "state": PREDICTED,
         "unity_editor_verified": False,

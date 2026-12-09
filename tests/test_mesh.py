@@ -332,6 +332,74 @@ class TestSkinnedMesh(unittest.TestCase):
         self.assertEqual(m["vertices"][2][1], -flt_max)
         self.assertEqual(m["betas"], [flt_max, -flt_max])
 
+    def test_load_mesh_template_normalizes_stored_normals(self):
+        # Stored normals are repaired to unit length at load, like
+        # weights_0: mesh normals are unit vectors everywhere else in the
+        # product (_compute_normals emits _vunit output) and the glTF / OBJ
+        # exporters write them verbatim into formats whose consumers
+        # assume unit length. A zero vector has no direction at all, so it
+        # maps to the same (0, 1, 0) fallback _compute_normals uses.
+        payload = {
+            "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1]],
+            "faces": [[0, 1, 2], [0, 1, 3]],
+            "joints_0": [[0, 0, 0, 0]] * 6,
+            "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 6,
+            "normals": [
+                [0.0, 0.0, 0.0],          # zero -> fallback
+                [2.0, 0.0, 0.0],          # non-unit -> rescaled
+                [3.0, 0.0, 4.0],          # diagonal -> rescaled
+                [1e-30, 0.0, 0.0],        # near-zero -> fallback
+                [0.0, 0.0, 0.9999999],    # near-unit -> direction kept
+                [0.0, 1.0, 0.0],          # already unit -> unchanged
+            ],
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(payload, f)
+            path = f.name
+        m = mesh.load_mesh_template(path)
+        expected = [
+            (0.0, 1.0, 0.0),
+            (1.0, 0.0, 0.0),
+            (0.6, 0.0, 0.8),
+            (0.0, 1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (0.0, 1.0, 0.0),
+        ]
+        self.assertEqual(len(m["normals"]), len(expected))
+        for got, want in zip(m["normals"], expected):
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w, places=6)
+            self.assertAlmostEqual(
+                math.sqrt(sum(c * c for c in got)), 1.0, places=6)
+
+    def test_loaded_template_exports_unit_normals_to_gltf(self):
+        # Regression pin for the export boundary: before the load-time
+        # repair, a stored zero / non-unit normal flowed verbatim into
+        # the glTF NORMAL accessor.
+        payload = {
+            "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+            "faces": [[0, 1, 2]],
+            "joints_0": [[0, 0, 0, 0]] * 3,
+            "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 3,
+            "normals": [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(payload, f)
+            path = f.name
+        m = mesh.load_mesh_template(path)
+        fit = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+               "transl": (0.0, 0.0, 0.0)}
+        doc = mesh.to_skinned_gltf(fit, mesh=m)
+        buf = base64.b64decode(doc["buffers"][0]["uri"].split(",", 1)[1])
+        acc = doc["accessors"][1]  # NORMAL
+        view = doc["bufferViews"][acc["bufferView"]]
+        vals = struct.unpack_from(
+            "<%df" % (acc["count"] * 3), buf, view.get("byteOffset", 0))
+        for i in range(acc["count"]):
+            n = vals[3 * i:3 * i + 3]
+            self.assertAlmostEqual(
+                math.sqrt(sum(c * c for c in n)), 1.0, places=6)
+
     def test_load_mesh_template_normalizes_betas_and_part_faces(self):
         payload = {
             "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],

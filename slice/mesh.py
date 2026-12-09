@@ -509,6 +509,16 @@ def load_mesh_template(path: str) -> dict:
         ]
         if len(normals) != len(verts):
             raise ValueError("'normals' length must match vertices length")
+        # Mesh normals are unit vectors everywhere else in the product:
+        # _compute_normals emits _vunit output and the glTF / OBJ exporters
+        # write mesh["normals"] verbatim into formats whose consumers
+        # assume unit length. A stored zero or non-unit normal would
+        # otherwise flow into the export unchanged (a zero normal has no
+        # shading direction at all), so repair at load like weights_0
+        # above: _vunit rescales to unit length and maps a degenerate
+        # (near-)zero vector to the same (0, 1, 0) fallback _compute_normals
+        # uses for zero-area accumulations.
+        normals = [_vunit(n) for n in normals]
     else:
         normals = _compute_normals(verts, faces)
     if "betas" in raw:

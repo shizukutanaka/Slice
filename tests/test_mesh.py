@@ -604,6 +604,66 @@ class TestSkinnedMesh(unittest.TestCase):
                 db = softbody.rest_space_deltas(mb, fk, [(0.01, -0.02, 0.03)])[0]
                 self.assertEqual(da, db)
 
+    def test_load_mesh_template_rejects_negative_weights(self):
+        # The rejected side of the line for weights_0, pinned: any
+        # negative component makes the template malformed, whatever the
+        # row's sum. Before this guard, a row with sum > 0 passed
+        # through (and a small-sum row was even amplified by the
+        # normalization: (0.5, -0.25) loaded as (2, -1)), while a row
+        # with sum <= 0 was silently replaced wholesale by (1, 0, 0, 0)
+        # — discarding a meaningful positive component along with the
+        # negative one. build_mesh never emits a negative weight, the
+        # glTF WEIGHTS_0 model is a convex blend (its normalized
+        # encodings cannot represent a negative value), and no consumer
+        # interprets one: skin_mesh extrapolates without bound,
+        # rest_space_deltas inverts an ill-conditioned blend, and the
+        # soft-body extremity sum is skewed before its clamp. Unlike a
+        # duplicate joints_0 slot, a negative weight reduces to no
+        # non-negative equivalent, and clamping it would silently change
+        # the deformation — so the loader rejects, as it does for a
+        # repeated-index face or a non-partition part_faces.
+        def load(weights_row):
+            payload = {
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                "faces": [[0, 1, 2]],
+                "joints_0": [[0, 1, 0, 0]] * 3,
+                "weights_0": [weights_row, [1.0, 0.0, 0.0, 0.0],
+                              [1.0, 0.0, 0.0, 0.0]],
+            }
+            with tempfile.NamedTemporaryFile("w", suffix=".json",
+                                             delete=False) as f:
+                json.dump(payload, f)
+                path = f.name
+            return mesh.load_mesh_template(path)
+
+        cases = [
+            ("negative_with_unit_sum", [2.0, -1.0, 0.0, 0.0]),
+            ("negative_small_sum", [0.5, -0.25, 0.0, 0.0]),
+            ("negative_huge_extrapolation", [1001.0, -1000.0, 0.0, 0.0]),
+            ("negative_with_negative_sum", [-2.0, 1.0, 0.0, 0.0]),
+            ("all_negative", [-1.0, -1.0, 0.0, 0.0]),
+            ("tiny_negative", [1.0, -1e-9, 0.0, 0.0]),
+        ]
+        for name, row in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError) as ctx:
+                    load(row)
+                self.assertIn("weights_0[0]", str(ctx.exception))
+
+        # The surviving conventions, pinned: an all-zero row is an
+        # unpainted vertex and still falls back to a full bind on its
+        # first joint slot, and an unnormalized non-negative row is
+        # still rescaled — so every loaded row is a convex blend.
+        m = load([0.0, 0.0, 0.0, 0.0])
+        self.assertEqual(m["weights_0"][0], (1.0, 0.0, 0.0, 0.0))
+        m = load([2.0, 1.0, 1.0, 0.0])
+        self.assertEqual(m["weights_0"][0], (0.5, 0.25, 0.25, 0.0))
+        for ws in m["weights_0"]:
+            for wi in ws:
+                self.assertGreaterEqual(wi, 0.0)
+                self.assertLessEqual(wi, 1.0)
+            self.assertAlmostEqual(sum(ws), 1.0, places=7)
+
     def test_build_mesh_never_duplicates_a_joint_across_weighted_slots(self):
         # The build side of the contract: build_mesh emits at most two
         # influencing joints per vertex, in slots 0-1, with the

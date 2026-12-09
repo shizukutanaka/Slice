@@ -45,6 +45,57 @@ class TestSkinnedMesh(unittest.TestCase):
                 self.assertGreaterEqual(wi, 0.0)
             self.assertAlmostEqual(sum(ws), 1.0, places=4)
 
+    def test_build_mesh_weights_stay_convex_across_parameters(self):
+        # The non-loader half of the weights_0 invariant, pinned:
+        # load_mesh_template rejects negative weights and normalizes
+        # rows to sum 1, and consumers (skin_mesh, soft-body extremity
+        # sums, rest_space_deltas, glTF WEIGHTS_0) assume every mesh
+        # they receive is a convex blend. build_mesh is the only
+        # in-program source of mesh dicts, so its output must satisfy
+        # the same invariant for every parameter combination — its
+        # weights are parametric (clamped smoothstep capsule blends,
+        # the ellipsoid's clamped base weight, unit pole weights) and
+        # never actually depend on the betas / template values, which
+        # this sweep demonstrates rather than assumes.
+        cases = [
+            ("default", (), {}),
+            ("extreme_betas_pos", ([10.0, 10.0] + [0.0] * 8,), {}),
+            ("extreme_betas_neg", ([-10.0, -10.0] + [0.0] * 8,), {}),
+            ("mixed_betas", ([3.0, -3.0] + [1.0] * 8,), {}),
+            ("coarse", (), {"radial_segments": 3, "rings": 1}),
+            ("fine", (), {"radial_segments": 32, "rings": 8}),
+        ]
+        template = {
+            "j_template": [
+                (x * 3.0, y - 1.0, z) for (x, y, z) in smpl.J_TEMPLATE
+            ],
+            "j_shapedirs": smpl.J_SHAPEDIRS,
+        }
+        cases.append(
+            ("custom_template", ([1.5, -2.0] + [0.0] * 8,), {"template": template})
+        )
+        for name, args, kwargs in cases:
+            with self.subTest(case=name):
+                m = mesh.build_mesh(*args, **kwargs)
+                self.assertEqual(len(m["weights_0"]), len(m["vertices"]))
+                for ws in m["weights_0"]:
+                    for wi in ws:
+                        self.assertGreaterEqual(wi, 0.0)
+                        self.assertLessEqual(wi, 1.0)
+                    self.assertAlmostEqual(sum(ws), 1.0, places=4)
+
+    def test_skin_mesh_preserves_weights_and_joints_verbatim(self):
+        # skin_mesh is the one transform that produces a new mesh dict
+        # from an existing one; it must carry joints_0 / weights_0 over
+        # untouched so a posed mesh keeps the source's invariant.
+        m = mesh.build_mesh()
+        thetas = [0.0] * 72
+        thetas[17 * 3 + 2] = math.radians(60.0)
+        fk = smpl.forward_kinematics([0.0] * 10, thetas, (0.0, 0.0, 0.0))
+        posed = mesh.skin_mesh(m, fk)
+        self.assertEqual(posed["weights_0"], m["weights_0"])
+        self.assertEqual(posed["joints_0"], m["joints_0"])
+
     def test_lbs_identity_preserves_rest_vertices(self):
         m = mesh.build_mesh()
         fk = smpl.forward_kinematics([0.0] * 10, [0.0] * 72, (0.0, 0.0, 0.0))

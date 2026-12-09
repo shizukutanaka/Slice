@@ -431,11 +431,31 @@ def _is_finite_number(value: object) -> bool:
         return False
 
 
+# Largest finite float32 value. Template joint positions and shape
+# directions feed forward kinematics and mesh building, whose outputs
+# are stored as float32 (glTF FLOAT accessors packed with
+# struct.pack("<f") in mesh.py), so a finite double outside this range
+# loads fine but can never be written back out -- packing raises
+# OverflowError at export time, and shapedirs can overflow to inf in
+# J(beta) and leak Infinity tokens into the glTF JSON. Rejecting it at
+# load keeps the invariant "whatever loads, exports" and matches
+# struct.pack, which accepts |x| <= _FLOAT32_MAX exactly. Mirrors the
+# same guard in mesh.load_mesh_template (mesh imports smpl, so the
+# helper cannot be shared from there).
+_FLOAT32_MAX = 3.4028234663852886e38  # (2 - 2**-23) * 2**127
+
+
+def _is_float32_number(value: object) -> bool:
+    return _is_finite_number(value) and abs(value) <= _FLOAT32_MAX
+
+
 def _json_vec3(value: object, label: str) -> Vec3:
     if not isinstance(value, list) or len(value) != 3:
         raise ValueError(f"{label} must be a 3-element list of finite numbers")
     if any(not _is_finite_number(c) for c in value):
         raise ValueError(f"{label} must contain only finite numbers")
+    if any(not _is_float32_number(c) for c in value):
+        raise ValueError(f"{label} must contain only numbers within the float32 range")
     return (float(value[0]), float(value[1]), float(value[2]))
 
 

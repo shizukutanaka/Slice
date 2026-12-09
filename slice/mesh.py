@@ -371,11 +371,27 @@ def _is_finite_number(value: object) -> bool:
         return False
 
 
+# Largest finite float32 value. Every product output that carries mesh
+# template float fields (vertices / normals / weights_0 / betas) stores
+# them as float32 (glTF FLOAT accessors packed with struct.pack("<f")),
+# so a finite double outside this range loads fine but can never be
+# written back out -- packing raises OverflowError at export time.
+# Rejecting it at load keeps the invariant "whatever loads, exports"
+# and matches struct.pack, which accepts |x| <= _FLOAT32_MAX exactly.
+_FLOAT32_MAX = 3.4028234663852886e38  # (2 - 2**-23) * 2**127
+
+
+def _is_float32_number(value: object) -> bool:
+    return _is_finite_number(value) and abs(value) <= _FLOAT32_MAX
+
+
 def _json_float_tuple(value: object, count: int, label: str) -> tuple:
     if not isinstance(value, list) or len(value) != count:
         raise ValueError(f"{label} must be a {count}-element list of finite numbers")
     if any(not _is_finite_number(c) for c in value):
         raise ValueError(f"{label} must contain only finite numbers")
+    if any(not _is_float32_number(c) for c in value):
+        raise ValueError(f"{label} must contain only numbers within the float32 range")
     return tuple(float(c) for c in value)
 
 
@@ -397,6 +413,8 @@ def _json_float_list(value: object, label: str) -> list:
         raise ValueError(f"'{label}' must be a list of finite numbers")
     if any(not _is_finite_number(c) for c in value):
         raise ValueError(f"'{label}' must contain only finite numbers")
+    if any(not _is_float32_number(c) for c in value):
+        raise ValueError(f"'{label}' must contain only numbers within the float32 range")
     return [float(c) for c in value]
 
 

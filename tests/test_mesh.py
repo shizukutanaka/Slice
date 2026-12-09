@@ -277,6 +277,61 @@ class TestSkinnedMesh(unittest.TestCase):
                     mesh.load_mesh_template(path)
                 self.assertIn(position, str(cm.exception))
 
+    def test_load_mesh_template_rejects_float32_overflow(self):
+        # Finite doubles outside the float32 range load as numbers but can
+        # never be packed into the glTF FLOAT accessors (struct.pack("<f")
+        # raises OverflowError), so the loader rejects them up front.
+        def valid_payload():
+            return {
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                "faces": [[0, 1, 2]],
+                "joints_0": [[0, 0, 0, 0]] * 3,
+                "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 3,
+            }
+
+        def mutated(key, value):
+            payload = valid_payload()
+            payload[key] = value
+            return payload
+
+        big = 1e308
+        just_over = 3.4028234663852886e38 * (1 + 2 ** -24)
+        cases = [
+            ("vertex_beyond_float32", mutated("vertices", [[big, 0, 0], [1, 0, 0], [0, 1, 0]]), "vertices[0]"),
+            ("vertex_negative_beyond_float32", mutated("vertices", [[-big, 0, 0], [1, 0, 0], [0, 1, 0]]), "vertices[0]"),
+            ("vertex_just_over_float32_max", mutated("vertices", [[just_over, 0, 0], [1, 0, 0], [0, 1, 0]]), "vertices[0]"),
+            ("normal_beyond_float32", mutated("normals", [[big, 0, 0]] * 3), "normals[0]"),
+            ("weight_beyond_float32", mutated("weights_0", [[big, 0.0, 0.0, 0.0]] * 3), "weights_0[0]"),
+            ("beta_beyond_float32", mutated("betas", [big]), "betas"),
+            ("beta_negative_beyond_float32", mutated("betas", [-big]), "betas"),
+        ]
+        for name, payload, position in cases:
+            with self.subTest(name=name):
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                    json.dump(payload, f)
+                    path = f.name
+                with self.assertRaises(ValueError) as cm:
+                    mesh.load_mesh_template(path)
+                self.assertIn(position, str(cm.exception))
+                self.assertIn("float32", str(cm.exception))
+
+    def test_load_mesh_template_accepts_float32_max(self):
+        flt_max = 3.4028234663852886e38
+        payload = {
+            "vertices": [[flt_max, 0, 0], [1, 0, 0], [0, -flt_max, 0]],
+            "faces": [[0, 1, 2]],
+            "joints_0": [[0, 0, 0, 0]] * 3,
+            "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 3,
+            "betas": [flt_max, -flt_max],
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(payload, f)
+            path = f.name
+        m = mesh.load_mesh_template(path)
+        self.assertEqual(m["vertices"][0][0], flt_max)
+        self.assertEqual(m["vertices"][2][1], -flt_max)
+        self.assertEqual(m["betas"], [flt_max, -flt_max])
+
     def test_load_mesh_template_normalizes_betas_and_part_faces(self):
         payload = {
             "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],

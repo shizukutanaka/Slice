@@ -72,6 +72,49 @@ class TestNeuralConstitutiveModel(unittest.TestCase):
         with self.assertRaises(ValueError):
             softbody.NeuralConstitutiveModel.from_dict({"schema": "slice.neural-constitutive/1.0"})
 
+    def test_non_finite_biases_are_rejected(self):
+        # Weights already reject non-finite values via _finite_rows; biases
+        # must too — a NaN bias otherwise propagates through tanh and turns
+        # every response scale (and the whole simulation) NaN.
+        for key in ("hidden_biases", "output_biases"):
+            for bad in (float("nan"), float("inf"), float("-inf")):
+                raw = softbody.DEFAULT_MODEL.to_dict()
+                raw[key][0] = bad
+                with self.subTest(key=key, bad=bad):
+                    with self.assertRaisesRegex(ValueError, "finite"):
+                        softbody.NeuralConstitutiveModel.from_dict(raw)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            softbody.NeuralConstitutiveModel(hidden_biases=[float("nan")] * 8)
+        with self.assertRaisesRegex(ValueError, "finite"):
+            softbody.NeuralConstitutiveModel(output_biases=[0.0, float("inf"), 0.0])
+
+    def test_load_rejects_nan_token_in_biases(self):
+        raw = softbody.DEFAULT_MODEL.to_dict()
+        raw["hidden_biases"][0] = float("nan")
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False
+        ) as f:
+            f.write(json.dumps(raw))  # bare NaN token; json.load accepts it
+            path = f.name
+        try:
+            with self.assertRaisesRegex(ValueError, "finite"):
+                softbody.NeuralConstitutiveModel.load(path)
+        finally:
+            os.unlink(path)
+
+    def test_large_finite_biases_still_accepted(self):
+        # Finite values keep the pre-existing behaviour (no float32 range
+        # gate for this model): tanh saturates and responses stay bounded.
+        raw = softbody.DEFAULT_MODEL.to_dict()
+        raw["hidden_biases"][0] = 1e308
+        raw["output_biases"][0] = -1e308
+        model = softbody.NeuralConstitutiveModel.from_dict(raw)
+        resp = model.response([0.3, 0.4, 0.2, 0.1, 0.7, 0.8])
+        for value in resp.values():
+            self.assertTrue(math.isfinite(value))
+        self.assertGreaterEqual(resp["stiffness_scale"], 0.55)
+        self.assertLessEqual(resp["stiffness_scale"], 1.25)
+
     def test_training_reduces_loss(self):
         model = softbody.NeuralConstitutiveModel()
         samples = [

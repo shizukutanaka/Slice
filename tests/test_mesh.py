@@ -7,7 +7,7 @@ import struct
 import tempfile
 import unittest
 
-from slice import evaluate, mesh, pose, smpl
+from slice import evaluate, mesh, pose, smpl, softbody
 from slice.skeleton import PREDICTED
 
 
@@ -540,6 +540,82 @@ class TestSkinnedMesh(unittest.TestCase):
         obj_text = mesh.export_obj(fit, mesh=m, posed=False)
         f_lines = [l for l in obj_text.splitlines() if l.startswith("f ")]
         self.assertEqual(len(f_lines), len(m["faces"]))
+
+    def test_load_mesh_template_accepts_duplicate_joint_slots(self):
+        # The accepted side of the line for joints_0, pinned: a joint
+        # index may repeat within one vertex row — in zero-weight
+        # padding slots (build_mesh's own convention is (a, b, 0, 0),
+        # and a fully padded row is (0, 0, 0, 0)) and even across
+        # nonzero-weight slots. Unlike a repeated-index face or a
+        # non-partition part_faces, a duplicate joint corrupts no
+        # consumer: load normalizes weights_0 to sum 1, and every
+        # consumer of the pair — skin_mesh, the soft-body extremity
+        # weights, rest_space_deltas, and the glTF skinning equation
+        # downstream — sums the per-slot contributions linearly, so a
+        # duplicated joint contributes exactly its merged weight.
+        # Measured: the duplicated encodings below skin bit-identically
+        # to their merged forms under a posed FK. The loader therefore
+        # keeps the rows verbatim (no silent merging or renumbering,
+        # which would rewrite data the template author may round-trip).
+        def load(joints_row, weights_row):
+            payload = {
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                "faces": [[0, 1, 2]],
+                "joints_0": [joints_row, [0, 0, 0, 0], [0, 0, 0, 0]],
+                "weights_0": [weights_row, [1.0, 0.0, 0.0, 0.0],
+                              [1.0, 0.0, 0.0, 0.0]],
+            }
+            with tempfile.NamedTemporaryFile("w", suffix=".json",
+                                             delete=False) as f:
+                json.dump(payload, f)
+                path = f.name
+            return mesh.load_mesh_template(path)
+
+        thetas = [0.0] * 72
+        thetas[3 * 3 + 0] = 0.7    # joint 3 about X
+        thetas[5 * 3 + 1] = -0.5   # joint 5 about Y
+        thetas[7 * 3 + 2] = 0.9    # joint 7 about Z
+        fk = smpl.forward_kinematics([0.0] * 10, thetas, (0.0, 0.0, 0.0))
+
+        cases = [
+            ("duplicate_across_weighted_slots",
+             ([5, 5, 3, 0], [0.30, 0.40, 0.30, 0.0]),
+             ([5, 3, 0, 0], [0.70, 0.30, 0.0, 0.0])),
+            ("duplicate_with_one_zero_weight",
+             ([5, 5, 3, 0], [0.60, 0.0, 0.40, 0.0]),
+             ([5, 3, 0, 0], [0.60, 0.40, 0.0, 0.0])),
+            ("all_four_slots_same_joint",
+             ([7, 7, 7, 7], [0.25, 0.25, 0.25, 0.25]),
+             ([7, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])),
+            ("duplicate_unnormalized_weights",
+             ([5, 5, 3, 0], [3.0, 4.0, 3.0, 0.0]),
+             ([5, 3, 0, 0], [7.0, 3.0, 0.0, 0.0])),
+        ]
+        for name, (ja, wa), (jb, wb) in cases:
+            with self.subTest(name=name):
+                ma = load(ja, wa)
+                mb = load(jb, wb)
+                # Rows are kept verbatim — not merged, not renumbered.
+                self.assertEqual(ma["joints_0"][0], tuple(ja))
+                pa = mesh.skin_mesh(ma, fk)["vertices"][0]
+                pb = mesh.skin_mesh(mb, fk)["vertices"][0]
+                self.assertEqual(pa, pb)
+                da = softbody.rest_space_deltas(ma, fk, [(0.01, -0.02, 0.03)])[0]
+                db = softbody.rest_space_deltas(mb, fk, [(0.01, -0.02, 0.03)])[0]
+                self.assertEqual(da, db)
+
+    def test_build_mesh_never_duplicates_a_joint_across_weighted_slots(self):
+        # The build side of the contract: build_mesh emits at most two
+        # influencing joints per vertex, in slots 0-1, with the
+        # remaining slots zero-weight padding on joint 0 — so a joint
+        # is never duplicated across nonzero-weight slots in generated
+        # output, even though the loader accepts such rows (see the
+        # acceptance pin above).
+        m = mesh.build_mesh()
+        for js, ws in zip(m["joints_0"], m["weights_0"]):
+            weighted = [j for j, w in zip(js, ws) if w != 0.0]
+            self.assertEqual(len(weighted), len(set(weighted)))
+            self.assertEqual(list(ws[2:]), [0.0, 0.0])
 
     def test_build_mesh_part_faces_is_a_partition(self):
         m = mesh.build_mesh()

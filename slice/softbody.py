@@ -384,6 +384,16 @@ def _finite_rows(rows: Sequence[Sequence[float]], width: int, label: str) -> Lis
     return out
 
 
+def _finite_flat(values: Sequence[float], label: str) -> List[float]:
+    out: List[float] = []
+    for i, v in enumerate(values):
+        fv = float(v)
+        if not math.isfinite(fv):
+            raise ValueError(f"{label}[{i}] must be a finite number")
+        out.append(fv)
+    return out
+
+
 class NeuralConstitutiveModel:
     """Tiny fully-connected neural network modulating soft-tissue response.
 
@@ -433,13 +443,13 @@ class NeuralConstitutiveModel:
 
         self.hidden_weights = _finite_rows(hidden_weights, self.input_count, "hidden_weights")
         self.hidden_count = len(self.hidden_weights)
-        self.hidden_biases = [float(v) for v in hidden_biases]
+        self.hidden_biases = _finite_flat(hidden_biases, "hidden_biases")
         if len(self.hidden_biases) != self.hidden_count:
             raise ValueError("hidden_biases length must match hidden_weights")
         self.output_weights = _finite_rows(output_weights, self.hidden_count, "output_weights")
         if len(self.output_weights) != self.output_count:
             raise ValueError(f"output_weights must have {self.output_count} rows")
-        self.output_biases = [float(v) for v in output_biases]
+        self.output_biases = _finite_flat(output_biases, "output_biases")
         if len(self.output_biases) != self.output_count:
             raise ValueError(f"output_biases must have {self.output_count} values")
         if provenance is not None and not isinstance(provenance, str):

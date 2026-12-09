@@ -183,6 +183,65 @@ class TestSMPLFitting(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     smpl.load_template(path)
 
+    def test_load_template_rejects_float32_overflow(self):
+        # Finite doubles outside the float32 range load as numbers but
+        # flow into forward kinematics / mesh building, whose outputs are
+        # packed as glTF FLOAT accessors: j_template values raise
+        # OverflowError at export, and j_shapedirs values can overflow
+        # to inf in J(beta) and leak Infinity tokens into the glTF JSON.
+        # The loader rejects them up front, like load_mesh_template.
+        valid_points = [list(p) for p in smpl.J_TEMPLATE]
+        valid_basis = [[0.0, 0.0, 0.0] for _ in range(24)]
+        big = 1e308
+        just_over = 3.4028234663852886e38 * (1 + 2 ** -24)
+        cases = [
+            (
+                "template_beyond_float32",
+                {"j_template": [[big, 0.0, 0.0]] + valid_points[1:]},
+                "j_template[0]",
+            ),
+            (
+                "template_negative_beyond_float32",
+                {"j_template": [[-big, 0.0, 0.0]] + valid_points[1:]},
+                "j_template[0]",
+            ),
+            (
+                "template_just_over_float32_max",
+                {"j_template": [[just_over, 0.0, 0.0]] + valid_points[1:]},
+                "j_template[0]",
+            ),
+            (
+                "shapedirs_beyond_float32",
+                {
+                    "j_template": valid_points,
+                    "j_shapedirs": [[[big, 0.0, 0.0]] + valid_basis[1:]],
+                },
+                "j_shapedirs[0][0]",
+            ),
+        ]
+        for name, payload, position in cases:
+            with self.subTest(name=name):
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                    json.dump(payload, f)
+                    path = f.name
+                with self.assertRaises(ValueError) as cm:
+                    smpl.load_template(path)
+                self.assertIn(position, str(cm.exception))
+                self.assertIn("float32", str(cm.exception))
+
+    def test_load_template_accepts_float32_max(self):
+        flt_max = 3.4028234663852886e38
+        points = [list(p) for p in smpl.J_TEMPLATE]
+        points[0] = [flt_max, -flt_max, 0.0]
+        basis = [[0.0, 0.0, 0.0] for _ in range(24)]
+        basis[0] = [flt_max, 0.0, 0.0]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({"j_template": points, "j_shapedirs": [basis]}, f)
+            path = f.name
+        tpl = smpl.load_template(path)
+        self.assertEqual(tpl["j_template"][0], (flt_max, -flt_max, 0.0))
+        self.assertEqual(tpl["j_shapedirs"][0][0], (flt_max, 0.0, 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()

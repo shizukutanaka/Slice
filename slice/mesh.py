@@ -441,6 +441,33 @@ def _json_part_faces(value: object, face_count: int) -> Dict[str, List[int]]:
                 raise ValueError(f"'{item_label}' must satisfy 0 <= index < len(faces)")
             normalized_indices.append(idx)
         normalized[part] = normalized_indices
+    # part_faces is a partition of the faces, not a loose tagging:
+    # build_mesh assigns every face it creates to exactly one part, and
+    # the fallback for a missing 'part_faces' key is full coverage under
+    # "body". The OBJ exporter trusts the mapping completely — it emits
+    # exactly the listed faces, grouped by part — so a face no part lists
+    # would silently vanish from the OBJ while the glTF exporter (which
+    # ignores part_faces) still writes it, and a face listed twice, in
+    # one part or across parts, would be emitted as duplicated geometry.
+    # Which part an unlisted or doubly listed face belongs to is not
+    # recoverable, so — like a repeated-index face — this is a malformed
+    # template, not something to repair. Empty parts stay accepted: they
+    # emit an empty OBJ group and nothing else.
+    assigned: Dict[int, str] = {}
+    for part, face_indices in normalized.items():
+        for idx in face_indices:
+            if idx in assigned:
+                raise ValueError(
+                    f"'part_faces[{part}]' lists face {idx} which is already "
+                    f"assigned to part '{assigned[idx]}'"
+                )
+            assigned[idx] = part
+    if len(assigned) != face_count:
+        unassigned = next(i for i in range(face_count) if i not in assigned)
+        raise ValueError(
+            f"'part_faces' must assign every face to a part "
+            f"(face {unassigned} is not assigned to any part)"
+        )
     return normalized
 
 

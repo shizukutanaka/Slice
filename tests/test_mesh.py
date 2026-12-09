@@ -470,12 +470,13 @@ class TestSkinnedMesh(unittest.TestCase):
 
     def test_load_mesh_template_normalizes_betas_and_part_faces(self):
         payload = {
-            "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
-            "faces": [[0, 1, 2]],
-            "joints_0": [[0, 0, 0, 0]] * 3,
-            "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 3,
+            "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0],
+                         [1, 1, 0], [2, 0, 0], [2, 1, 0]],
+            "faces": [[0, 1, 2], [3, 4, 5]],
+            "joints_0": [[0, 0, 0, 0]] * 6,
+            "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 6,
             "betas": [1, -0.25, 2.5],
-            "part_faces": {"body": [0], "integral_float": [0.0], "empty": []},
+            "part_faces": {"body": [0], "integral_float": [1.0], "empty": []},
         }
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump(payload, f)
@@ -484,12 +485,72 @@ class TestSkinnedMesh(unittest.TestCase):
 
         self.assertEqual(m["betas"], [1.0, -0.25, 2.5])
         self.assertTrue(all(type(b) is float for b in m["betas"]))
-        self.assertEqual(m["part_faces"], {"body": [0], "integral_float": [0], "empty": []})
+        self.assertEqual(m["part_faces"], {"body": [0], "integral_float": [1], "empty": []})
         self.assertTrue(all(
             type(index) is int
             for indices in m["part_faces"].values()
             for index in indices
         ))
+
+    def test_load_mesh_template_rejects_non_partition_part_faces(self):
+        # part_faces must partition the faces: the OBJ exporter emits
+        # exactly the listed faces grouped by part, so an unassigned face
+        # would silently vanish from the OBJ (the glTF exporter writes
+        # every face regardless) and a doubly assigned face would be
+        # emitted as duplicated geometry.
+        def payload(part_faces):
+            return {
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0],
+                             [1, 1, 0], [2, 0, 0], [2, 1, 0]],
+                "faces": [[0, 1, 2], [3, 4, 5]],
+                "joints_0": [[0, 0, 0, 0]] * 6,
+                "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 6,
+                "part_faces": part_faces,
+            }
+
+        cases = [
+            ("duplicate_within_part", {"body": [0, 0, 1]}),
+            ("duplicate_across_parts", {"body": [0], "extra": [0, 1]}),
+            ("unassigned_face", {"body": [0]}),
+            ("empty_mapping", {}),
+        ]
+        for name, part_faces in cases:
+            with self.subTest(name=name):
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                    json.dump(payload(part_faces), f)
+                    path = f.name
+                with self.assertRaises(ValueError) as cm:
+                    mesh.load_mesh_template(path)
+                self.assertIn("part_faces", str(cm.exception))
+
+    def test_load_mesh_template_partition_part_faces_exports_every_face_once(self):
+        payload = {
+            "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0],
+                         [1, 1, 0], [2, 0, 0], [2, 1, 0]],
+            "faces": [[0, 1, 2], [3, 4, 5]],
+            "joints_0": [[0, 0, 0, 0]] * 6,
+            "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 6,
+            "part_faces": {"body": [0], "extra": [1], "empty": []},
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(payload, f)
+            path = f.name
+        m = mesh.load_mesh_template(path)
+        fit = {"betas": [0.0] * 10, "thetas": [0.0] * 72, "transl": (0.0, 0.0, 0.0)}
+        obj_text = mesh.export_obj(fit, mesh=m, posed=False)
+        f_lines = [l for l in obj_text.splitlines() if l.startswith("f ")]
+        self.assertEqual(len(f_lines), len(m["faces"]))
+
+    def test_build_mesh_part_faces_is_a_partition(self):
+        m = mesh.build_mesh()
+        assigned = [
+            index
+            for indices in m["part_faces"].values()
+            for index in indices
+        ]
+        self.assertEqual(sorted(assigned), list(range(len(m["faces"]))))
+        for part, indices in m["part_faces"].items():
+            self.assertTrue(indices, f"part {part} must not be empty")
 
 
 if __name__ == "__main__":

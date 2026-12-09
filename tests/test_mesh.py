@@ -372,6 +372,74 @@ class TestSkinnedMesh(unittest.TestCase):
             self.assertAlmostEqual(
                 math.sqrt(sum(c * c for c in got)), 1.0, places=6)
 
+    def test_load_mesh_template_rejects_repeated_index_faces(self):
+        # A face with a repeated index is not a triangle. build_mesh only
+        # ever emits three distinct indices per face, and the soft-body
+        # solver's watertightness check counts undirected edge uses: a
+        # repeated-index face adds two uses to one edge, flipping a closed
+        # mesh to "open" and silently disabling volume preservation.
+        # Dropping the face would renumber faces and break part_faces, so
+        # the loader rejects it like an out-of-range index.
+        def payload_with(face_rows):
+            return {
+                "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "faces": face_rows,
+                "joints_0": [[0, 0, 0, 0]] * 4,
+                "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 4,
+            }
+
+        cases = [
+            ("repeated_first", [[0, 0, 1]]),
+            ("repeated_last", [[0, 1, 1]]),
+            ("repeated_wrapped", [[1, 0, 1]]),
+            ("point_face", [[2, 2, 2]]),
+            ("valid_then_degenerate", [[0, 1, 2], [0, 0, 3]]),
+        ]
+        for name, face_rows in cases:
+            with self.subTest(case=name):
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                    json.dump(payload_with(face_rows), f)
+                    path = f.name
+                with self.assertRaises(ValueError) as ctx:
+                    mesh.load_mesh_template(path)
+                self.assertIn("distinct", str(ctx.exception))
+
+    def test_load_mesh_template_accepts_duplicate_vertices_and_zero_area_faces(self):
+        # The accepted side of the line, pinned: duplicate vertex
+        # coordinates are standard in real mesh data (seams), and merging
+        # them would break the joints_0 / weights_0 correspondence.
+        # Zero-area faces with three distinct indices (collinear points,
+        # or two corners on duplicate coordinates) arise from float32
+        # rounding of real data; they contribute nothing to normals or
+        # volume and rasterize to nothing, so they load unchanged.
+        payload = {
+            "vertices": [
+                [0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+                [0, 0, 0],  # duplicate coordinates of vertex 0
+                [2, 0, 0],  # collinear with vertices 0 and 1
+            ],
+            "faces": [
+                [0, 1, 2], [0, 2, 3],  # the valid quad
+                [4, 1, 2],              # face on the duplicate vertex
+                [0, 1, 5],              # collinear -> zero area
+                [0, 4, 1],              # duplicate coords -> zero area
+            ],
+            "joints_0": [[0, 0, 0, 0]] * 6,
+            "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 6,
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(payload, f)
+            path = f.name
+        m = mesh.load_mesh_template(path)
+        # Nothing merged, dropped, or renumbered.
+        self.assertEqual(len(m["vertices"]), 6)
+        self.assertEqual(len(m["faces"]), 5)
+        self.assertEqual(m["vertices"][4], m["vertices"][0])
+        self.assertEqual(m["faces"][4], (0, 4, 1))
+        for n in m["normals"]:
+            for c in n:
+                self.assertTrue(math.isfinite(c))
+
     def test_loaded_template_exports_unit_normals_to_gltf(self):
         # Regression pin for the export boundary: before the load-time
         # repair, a stored zero / non-unit normal flowed verbatim into

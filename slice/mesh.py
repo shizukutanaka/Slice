@@ -488,6 +488,23 @@ def load_mesh_template(path: str) -> dict:
     if len(j0) != len(verts) or len(w0) != len(verts):
         raise ValueError("joints_0 and weights_0 must match vertices length")
     for face_i, face in enumerate(faces):
+        # A face with a repeated index is not a triangle. build_mesh only
+        # ever emits faces with three distinct indices, and consumers rely
+        # on that: the soft-body solver counts each undirected edge's uses
+        # to decide watertightness, and a repeated-index face adds two uses
+        # to a single edge, flipping a closed mesh to "open" and silently
+        # disabling volume preservation. Dropping the face instead would
+        # renumber every later face and break the part_faces mapping, so —
+        # like an out-of-range index just below — this is a malformed
+        # template, not something to repair. Zero-area faces with three
+        # distinct indices (collinear points, duplicate coordinates) stay
+        # accepted: they occur in real data through float32 rounding,
+        # contribute nothing to normals or volume, and rasterize to
+        # nothing on export.
+        if len(set(face)) != 3:
+            raise ValueError(
+                f"'faces[{face_i}]' must have three distinct vertex indices"
+            )
         for corner_i, index in enumerate(face):
             if index < 0 or index >= len(verts):
                 raise ValueError(

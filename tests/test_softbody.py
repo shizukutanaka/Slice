@@ -194,6 +194,51 @@ class TestNeuralConstitutiveModel(unittest.TestCase):
 
 
 class TestSoftBodySimulation(unittest.TestCase):
+    def test_simulate_mesh_rejects_malformed_mesh_data(self):
+        # A caller-supplied mesh_data= bypasses both producers of
+        # valid meshes, and the solver does not defend itself: a
+        # repeated-index face flips its edge-use watertightness test
+        # and silently disables volume preservation, and a negative
+        # joint index wraps to the last joint in skinning. The
+        # simulate entry points now validate mesh_data with
+        # mesh.validate_mesh_dict before any solving happens.
+        fit = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+               "transl": (0.0, 0.0, 0.0)}
+
+        def small(**over):
+            m = {
+                "vertices": [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+                             (0.0, 1.0, 0.0), (1.0, 1.0, 0.0)],
+                "normals": [(0.0, 0.0, 1.0)] * 4,
+                "faces": [(0, 1, 2), (1, 3, 2)],
+                "joints_0": [(0, 0, 0, 0)] * 4,
+                "weights_0": [(1.0, 0.0, 0.0, 0.0)] * 4,
+                "part_faces": {"body": [0, 1]},
+                "betas": [0.0] * 10,
+                "state": PREDICTED,
+                "basis": "test",
+            }
+            m.update(over)
+            return m
+
+        cases = [
+            ("repeated_face", small(faces=[(0, 1, 1), (1, 3, 2)]), "faces[0]"),
+            ("negative_joint", small(joints_0=[(-1, 0, 0, 0)] * 4), "joints_0"),
+            ("negative_weight", small(weights_0=[(1.5, -0.5, 0.0, 0.0)] * 4), "weights_0"),
+        ]
+        for name, m, marker in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError) as ctx:
+                    softbody.simulate_mesh(fit, mesh_data=m, settle_seconds=0.01)
+                self.assertIn(marker, str(ctx.exception))
+                with self.assertRaises(ValueError):
+                    softbody.simulate_clip(
+                        {"betas": [0.0] * 10, "fps": 24.0,
+                         "frames": [{"thetas": [0.0] * 72,
+                                     "transl": (0.0, 0.0, 0.0)}]},
+                        mesh_data=m,
+                    )
+
     def test_static_simulation_is_finite_deterministic_and_honest(self):
         fit = _fit()
         a = softbody.simulate_mesh(fit, settle_seconds=0.08)

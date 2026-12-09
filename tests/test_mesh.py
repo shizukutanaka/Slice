@@ -1,6 +1,7 @@
 """Tests for slice.mesh — parametric skinned mesh, LBS, glTF 2.0 & OBJ export."""
 
 import base64
+import copy
 import json
 import math
 import struct
@@ -714,6 +715,106 @@ class TestSkinnedMesh(unittest.TestCase):
                 self.assertGreaterEqual(wi, 0.0)
                 self.assertLessEqual(wi, 1.0)
             self.assertAlmostEqual(sum(ws), 1.0, places=7)
+
+    def test_validate_mesh_dict_accepts_produced_meshes(self):
+        # The accepted side of the pass-through contract, pinned: every
+        # mesh the product itself produces — build_mesh across its
+        # parameter space, a load_mesh_template result, and a skin_mesh
+        # result (weights carried verbatim, normals recomputed) —
+        # passes validate_mesh_dict, and the check does not mutate the
+        # dict it inspects.
+        candidates = [mesh.build_mesh()]
+        candidates.append(mesh.build_mesh(
+            [10.0] * 10, radial_segments=4, rings=1))
+        candidates.append(mesh.build_mesh(
+            [-10.0] * 10, radial_segments=24, rings=6))
+        fk = smpl.forward_kinematics(
+            [0.0] * smpl.NUM_BETAS, [0.0] * (smpl.NUM_JOINTS * 3),
+            (0.0, 0.0, 0.0))
+        candidates.append(mesh.skin_mesh(candidates[0], fk))
+        payload = {
+            "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+            "faces": [[0, 1, 2]],
+            "joints_0": [[0, 0, 0, 0]] * 3,
+            "weights_0": [[1.0, 0.0, 0.0, 0.0]] * 3,
+            "normals": [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(payload, f)
+            path = f.name
+        candidates.append(mesh.load_mesh_template(path))
+        for candidate in candidates:
+            before = copy.deepcopy(candidate)
+            self.assertIsNone(mesh.validate_mesh_dict(candidate))
+            self.assertEqual(candidate, before)
+
+    def test_passthrough_mesh_rejected_at_entry_points(self):
+        # The rejected side, pinned: a caller-supplied mesh= dict
+        # bypasses both producers of valid meshes, and before this
+        # guard each malformed class below flowed into a consumer that
+        # corrupted silently — out-of-range / negative joints and
+        # negative or unnormalized weights packed verbatim into glTF
+        # (or, in skin_mesh, wrapping to the last joint and rescaling
+        # the blend), a joints_0 length mismatch desynchronizing the
+        # glTF accessor counts, a non-partition part_faces dropping or
+        # duplicating OBJ faces, a repeated-index face flipping the
+        # soft-body solver's watertightness test, non-unit normals
+        # written verbatim. The entry points now reject each class
+        # with ValueError, mirroring the loader's rejections.
+        def small(**over):
+            m = {
+                "vertices": [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+                             (0.0, 1.0, 0.0), (1.0, 1.0, 0.0)],
+                "normals": [(0.0, 0.0, 1.0)] * 4,
+                "faces": [(0, 1, 2), (1, 3, 2)],
+                "joints_0": [(0, 0, 0, 0)] * 4,
+                "weights_0": [(1.0, 0.0, 0.0, 0.0)] * 4,
+                "part_faces": {"body": [0, 1]},
+                "betas": [0.0] * 10,
+                "state": PREDICTED,
+                "basis": "test",
+            }
+            m.update(over)
+            return m
+
+        fit = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+               "transl": (0.0, 0.0, 0.0)}
+        cases = [
+            ("negative_joint", small(joints_0=[(-1, 0, 0, 0)] * 4), "joints_0"),
+            ("joint_at_num_joints", small(joints_0=[(24, 0, 0, 0)] * 4), "joints_0"),
+            ("negative_weight", small(weights_0=[(1.5, -0.5, 0.0, 0.0)] * 4), "weights_0"),
+            ("unnormalized_weights", small(weights_0=[(2.0, 0.0, 0.0, 0.0)] * 4), "weights_0"),
+            ("all_zero_weights", small(weights_0=[(0.0, 0.0, 0.0, 0.0)] * 4), "weights_0"),
+            ("short_joints", small(joints_0=[(0, 0, 0, 0)] * 2), "vertices length"),
+            ("repeated_face", small(faces=[(0, 1, 1), (1, 3, 2)]), "faces[0]"),
+            ("face_index_out_of_range", small(faces=[(0, 1, 9), (1, 3, 2)]), "faces[0]"),
+            ("non_unit_normal", small(normals=[(2.0, 0.0, 0.0)] * 4), "normals[0]"),
+            ("zero_normal", small(normals=[(0.0, 0.0, 0.0)] * 4), "normals[0]"),
+            ("nan_vertex", small(vertices=[(float("nan"), 0.0, 0.0),
+                                           (1.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+                                           (1.0, 1.0, 0.0)]), "vertices[0]"),
+            ("part_faces_gap", small(part_faces={"body": [0]}), "part_faces"),
+            ("part_faces_duplicate", small(part_faces={"body": [0, 1, 1]}), "part_faces"),
+            ("missing_weights", {k: v for k, v in small().items()
+                                 if k != "weights_0"}, "weights_0"),
+        ]
+        for name, m, marker in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError) as ctx:
+                    mesh.validate_mesh_dict(m)
+                self.assertIn(marker, str(ctx.exception))
+                with self.assertRaises(ValueError):
+                    mesh.to_skinned_gltf(fit, mesh=m)
+                with self.assertRaises(ValueError):
+                    mesh.export_obj(fit, mesh=m, posed=False)
+
+        # A valid hand-built dict still exports through both entry
+        # points (the guard rejects malformed input, not foreign input).
+        doc = mesh.to_skinned_gltf(fit, mesh=small())
+        self.assertEqual(doc["accessors"][0]["count"], 4)
+        obj_text = mesh.export_obj(fit, mesh=small(), posed=False)
+        f_lines = [l for l in obj_text.splitlines() if l.startswith("f ")]
+        self.assertEqual(len(f_lines), 2)
 
     def test_build_mesh_never_duplicates_a_joint_across_weighted_slots(self):
         # The build side of the contract: build_mesh emits at most two

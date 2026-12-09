@@ -507,8 +507,38 @@ def load_mesh_template(path: str) -> dict:
     w0 = []
     for i, w in enumerate(weight_rows):
         weights = _json_float_tuple(w, 4, f"weights_0[{i}]")
+        # A negative weight is not a skinning weight. build_mesh only
+        # ever emits convex blends — smoothstep capsule weights and the
+        # ellipsoid's clamped base weight, all within [0, 1] — and the
+        # glTF WEIGHTS_0 model is convex too: its normalized integer
+        # encodings cannot even represent a negative value. No consumer
+        # gives one a meaning beyond raw algebra, and they diverge on
+        # it: skin_mesh extrapolates without bound (weights (1001,
+        # -1000) displace a vertex ~1000x the joints' relative motion),
+        # rest_space_deltas inverts a rotation blend the negative term
+        # can make ill-conditioned (a 1 cm world delta measured crushed
+        # to ~0.1 mm in rest space), and the soft-body extremity sum is
+        # skewed before its clamp. There is no unambiguous repair
+        # either — clamping the negative term to zero would silently
+        # change the deformation, the same reason a non-partition
+        # part_faces is rejected rather than repaired. Unlike a
+        # duplicate joints_0 slot, which every consumer reduces exactly
+        # to its merged weight, a negative weight is therefore a
+        # malformed template. (Before this guard, a positive-sum row
+        # passed through — a small-sum row was even amplified by the
+        # normalization, (0.5, -0.25) loading as (2, -1) — and a
+        # non-positive-sum row was silently replaced wholesale,
+        # discarding a meaningful positive component along with the
+        # negative one.)
+        if any(c < 0.0 for c in weights):
+            raise ValueError(
+                f"'weights_0[{i}]' must contain only non-negative weights"
+            )
         s = sum(weights)
         if s <= 0:
+            # Only reachable for the all-zero row now that negatives are
+            # rejected: an unpainted vertex, bound wholly to its first
+            # joint slot.
             w0.append((1.0, 0.0, 0.0, 0.0))
         else:
             w0.append(tuple(c / s for c in weights))

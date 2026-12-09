@@ -340,7 +340,13 @@ def to_animated_gltf(
     softbody_result: Optional[dict] = None,
     softbody_basis: int = 12,
 ) -> dict:
-    """Build a self-contained animated skinned glTF 2.0 document with `animations[0]`."""
+    """Build a self-contained animated skinned glTF 2.0 document with `animations[0]`.
+
+    `mesh_data` is an optional prebuilt rest mesh forwarded to
+    `mesh.to_skinned_gltf` as its `mesh=`: a dict from
+    `mesh.build_mesh` or `mesh.load_mesh_template`, validated there
+    with `mesh.validate_mesh_dict` when caller-supplied.
+    """
     frames = clip["frames"]
     if not frames:
         raise ValueError("clip contains no frames")
@@ -524,7 +530,10 @@ def export_animated_gltf(
     softbody_result: Optional[dict] = None,
     softbody_basis: int = 12,
 ) -> str:
-    """Animated skinned glTF 2.0 JSON string."""
+    """Animated skinned glTF 2.0 JSON string.
+
+    A caller-supplied `mesh_data` is validated as in `to_animated_gltf`.
+    """
     doc = to_animated_gltf(
         clip, mesh_data=mesh_data, template=template, name=name, clip_name=clip_name,
         softbody_result=softbody_result, softbody_basis=softbody_basis,
@@ -542,7 +551,10 @@ def export_animated_glb(
     softbody_result: Optional[dict] = None,
     softbody_basis: int = 12,
 ) -> bytes:
-    """Animated skinned binary glTF 2.0 (.glb) container."""
+    """Animated skinned binary glTF 2.0 (.glb) container.
+
+    A caller-supplied `mesh_data` is validated as in `to_animated_gltf`.
+    """
     doc = to_animated_gltf(
         clip, mesh_data=mesh_data, template=template, name=name, clip_name=clip_name,
         softbody_result=softbody_result, softbody_basis=softbody_basis,

@@ -616,6 +616,172 @@ def load_mesh_template(path: str) -> dict:
     }
 
 
+def _mesh_index(value: object) -> Optional[int]:
+    """An int-valued mesh index, or None: bools and non-integral values
+    are not indices (an integral float is, mirroring the loader)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
+def _mesh_number(value: object) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def validate_mesh_dict(mesh: dict) -> None:
+    """Check a caller-supplied mesh dict against the invariants the
+    pass-through consumers assume, raising ValueError on any violation.
+
+    `build_mesh` guarantees these invariants by construction and
+    `load_mesh_template` enforces them at the JSON boundary, so a mesh
+    from either producer always passes (their weight rows sum to 1 and
+    their normals are unit length to within float rounding). The entry
+    points that accept a prebuilt mesh instead of deriving one —
+    `to_skinned_gltf`, `export_obj`, and the soft-body simulators, via
+    their `mesh=` / `mesh_data=` parameters — call this first, because
+    the consumers themselves do not defend against a malformed dict and
+    mostly fail *silently* on one: the glTF exporter packs `joints_0` /
+    `weights_0` / indices verbatim (an out-of-range joint, a negative
+    weight, or a non-unit normal lands in the file unchanged), a length
+    mismatch between `vertices` and `joints_0` desynchronizes the
+    accessor counts, the OBJ exporter emits exactly the faces
+    `part_faces` lists (an unlisted face vanishes, a doubly listed one
+    duplicates), a repeated-index face flips the soft-body solver's
+    watertightness test and silently disables volume preservation, and
+    in `skin_mesh` a negative joint index wraps to the last joint while
+    a weight row that does not sum to 1 rescales the blend (an all-zero
+    row collapses its vertex to the origin). Each check below mirrors a
+    rejection `load_mesh_template` already makes for the same class, so
+    the pass-through boundary rejects what the load boundary rejects;
+    nothing is repaired and the dict is not mutated.
+    """
+    if not isinstance(mesh, dict):
+        raise ValueError(
+            "mesh must be a dict as produced by build_mesh / load_mesh_template"
+        )
+    for key in ("vertices", "faces", "joints_0", "weights_0"):
+        if key not in mesh:
+            raise ValueError(f"mesh is missing required key '{key}'")
+        if not isinstance(mesh[key], (list, tuple)):
+            raise ValueError(f"mesh '{key}' must be a list")
+
+    verts = mesh["vertices"]
+    faces = mesh["faces"]
+    j0 = mesh["joints_0"]
+    w0 = mesh["weights_0"]
+    if len(j0) != len(verts) or len(w0) != len(verts):
+        raise ValueError("joints_0 and weights_0 must match vertices length")
+
+    for i, v in enumerate(verts):
+        if not isinstance(v, (list, tuple)) or len(v) != 3 or any(
+            _mesh_number(c) is None for c in v
+        ):
+            raise ValueError(
+                f"'vertices[{i}]' must be a 3-element list of finite numbers"
+            )
+    for i, joints in enumerate(j0):
+        if not isinstance(joints, (list, tuple)) or len(joints) != 4:
+            raise ValueError(f"'joints_0[{i}]' must be a 4-element list")
+        for slot_i, index in enumerate(joints):
+            idx = _mesh_index(index)
+            if idx is None or idx < 0 or idx >= smpl.NUM_JOINTS:
+                raise ValueError(
+                    f"'joints_0[{i}][{slot_i}]' must satisfy "
+                    f"0 <= index < smpl.NUM_JOINTS"
+                )
+    for i, weights in enumerate(w0):
+        if not isinstance(weights, (list, tuple)) or len(weights) != 4:
+            raise ValueError(f"'weights_0[{i}]' must be a 4-element list")
+        row = [_mesh_number(c) for c in weights]
+        if any(c is None for c in row):
+            raise ValueError(
+                f"'weights_0[{i}]' must contain only finite numbers"
+            )
+        if any(c < 0.0 for c in row):  # type: ignore[operator]
+            raise ValueError(
+                f"'weights_0[{i}]' must contain only non-negative weights"
+            )
+        # Unlike the loader, which rescales, a dict handed to the
+        # pass-through is presented as a finished mesh: a row that does
+        # not sum to 1 is not a convex blend (an all-zero row binds its
+        # vertex nowhere, and skin_mesh collapses it to the origin).
+        if abs(sum(c for c in row if c is not None) - 1.0) > 1e-6:
+            raise ValueError(
+                f"'weights_0[{i}]' must be normalized (components sum to 1)"
+            )
+    for face_i, face in enumerate(faces):
+        if not isinstance(face, (list, tuple)) or len(face) != 3:
+            raise ValueError(f"'faces[{face_i}]' must be a 3-element list")
+        indices = [_mesh_index(c) for c in face]
+        if any(idx is None for idx in indices):
+            raise ValueError(f"'faces[{face_i}]' must contain only integer indices")
+        if len(set(indices)) != 3:
+            raise ValueError(
+                f"'faces[{face_i}]' must have three distinct vertex indices"
+            )
+        for corner_i, idx in enumerate(indices):
+            if idx is None or idx < 0 or idx >= len(verts):
+                raise ValueError(
+                    f"'faces[{face_i}][{corner_i}]' must satisfy "
+                    f"0 <= index < len(vertices)"
+                )
+    if "normals" in mesh and mesh["normals"] is not None:
+        normals = mesh["normals"]
+        if not isinstance(normals, (list, tuple)):
+            raise ValueError("'normals' must be a list")
+        if len(normals) != len(verts):
+            raise ValueError("'normals' length must match vertices length")
+        for i, n in enumerate(normals):
+            if not isinstance(n, (list, tuple)) or len(n) != 3 or any(
+                _mesh_number(c) is None for c in n
+            ):
+                raise ValueError(
+                    f"'normals[{i}]' must be a 3-element list of finite numbers"
+                )
+            # Exporters write normals verbatim into formats whose
+            # consumers assume unit length; the loader repairs stored
+            # normals at load, so a finished mesh dict carries unit ones.
+            length = math.sqrt(sum(float(c) * float(c) for c in n))
+            if abs(length - 1.0) > 1e-6:
+                raise ValueError(f"'normals[{i}]' must be unit length")
+    part_faces = mesh.get("part_faces")
+    if part_faces:
+        if not isinstance(part_faces, dict):
+            raise ValueError("'part_faces' must be an object")
+        assigned: Dict[int, str] = {}
+        for part, face_indices in part_faces.items():
+            if not isinstance(part, str):
+                raise ValueError("'part_faces' keys must be strings")
+            if not isinstance(face_indices, (list, tuple)):
+                raise ValueError(f"'part_faces[{part}]' must be a list")
+            for raw_idx in face_indices:
+                idx = _mesh_index(raw_idx)
+                if idx is None or idx < 0 or idx >= len(faces):
+                    raise ValueError(
+                        f"'part_faces[{part}]' must contain only face indices "
+                        f"satisfying 0 <= index < len(faces)"
+                    )
+                if idx in assigned:
+                    raise ValueError(
+                        f"'part_faces[{part}]' lists face {idx} which is "
+                        f"already assigned to part '{assigned[idx]}'"
+                    )
+                assigned[idx] = part
+        if len(assigned) != len(faces):
+            unassigned = next(i for i in range(len(faces)) if i not in assigned)
+            raise ValueError(
+                f"'part_faces' must assign every face to a part "
+                f"(face {unassigned} is not assigned to any part)"
+            )
+
+
 def _mat4_mul(A: smpl.Mat4, B: smpl.Mat4) -> smpl.Mat4:
     return tuple(
         tuple(
@@ -630,7 +796,19 @@ def _mat4_mul(A: smpl.Mat4, B: smpl.Mat4) -> smpl.Mat4:
 
 
 def skin_mesh(mesh: dict, fk: dict) -> dict:
-    """Apply Linear Blend Skinning (LBS) using SMPL forward-kinematics transforms."""
+    """Apply Linear Blend Skinning (LBS) using SMPL forward-kinematics transforms.
+
+    Precondition: `mesh` satisfies the invariants `validate_mesh_dict`
+    checks, as produced by `build_mesh` / `load_mesh_template`.
+    skin_mesh does not re-check them — it runs per frame on
+    already-validated meshes inside the simulation paths — and a
+    malformed dict deforms silently here: a negative joint index wraps
+    to the last joint, and a weight row that does not sum to 1 rescales
+    the blend (an all-zero row collapses its vertex to the origin).
+    The entry points that accept a caller-supplied mesh
+    (`to_skinned_gltf`, `export_obj`, the soft-body simulators)
+    validate it before it reaches this function.
+    """
     world_mats = fk["world_transforms"]
     ibms = fk["inv_bind_matrices"]
     skin_mats = [_mat4_mul(world_mats[i], ibms[i]) for i in range(smpl.NUM_JOINTS)]
@@ -711,7 +889,17 @@ def to_skinned_gltf(
     extra_morph_targets: Optional[Sequence[dict]] = None,
     softbody_report: Optional[dict] = None,
 ) -> dict:
-    """Build a self-contained skinned glTF 2.0 document dict from an SMPL fit."""
+    """Build a self-contained skinned glTF 2.0 document dict from an SMPL fit.
+
+    `mesh` is an optional prebuilt rest mesh used instead of deriving
+    one from the fit's betas. It must be a mesh dict as produced by
+    `build_mesh` or `load_mesh_template` (which also carries the
+    `basis` string the document metadata copies); a caller-supplied
+    mesh is checked with `validate_mesh_dict` and rejected with
+    ValueError when it violates the invariants those producers
+    guarantee, because the exporter packs its arrays into the document
+    verbatim.
+    """
     betas = smpl_fit["betas"]
     thetas = smpl_fit["thetas"]
     transl = smpl_fit["transl"]
@@ -721,6 +909,8 @@ def to_skinned_gltf(
     fk = smpl.forward_kinematics(
         betas, thetas, transl, j_template=j_tpl, j_shapedirs=j_sd
     )
+    if mesh is not None:
+        validate_mesh_dict(mesh)
     rest_mesh = mesh or build_mesh(betas, template=template)
 
     verts: Sequence[Vec3] = rest_mesh["vertices"]
@@ -1085,7 +1275,10 @@ def export_skinned_gltf(
     extra_morph_targets: Optional[Sequence[dict]] = None,
     softbody_report: Optional[dict] = None,
 ) -> str:
-    """Skinned glTF 2.0 document as a JSON string."""
+    """Skinned glTF 2.0 document as a JSON string.
+
+    A caller-supplied `mesh` is validated as in `to_skinned_gltf`.
+    """
     return json.dumps(
         to_skinned_gltf(
             smpl_fit,
@@ -1154,7 +1347,10 @@ def export_skinned_glb(
     extra_morph_targets: Optional[Sequence[dict]] = None,
     softbody_report: Optional[dict] = None,
 ) -> bytes:
-    """Skinned glTF 2.0 binary (.glb) container for Unity/Blender/web viewers."""
+    """Skinned glTF 2.0 binary (.glb) container for Unity/Blender/web viewers.
+
+    A caller-supplied `mesh` is validated as in `to_skinned_gltf`.
+    """
     doc = to_skinned_gltf(
         smpl_fit,
         mesh=mesh,
@@ -1176,10 +1372,20 @@ def export_obj(
     posed: bool = True,
     softbody_result: Optional[dict] = None,
 ) -> str:
-    """Export the parametric SMPL-24 mesh as Wavefront OBJ (LBS-posed by default)."""
+    """Export the parametric SMPL-24 mesh as Wavefront OBJ (LBS-posed by default).
+
+    `mesh` is an optional prebuilt rest mesh, under the same contract
+    as `to_skinned_gltf`'s: a dict from `build_mesh` or
+    `load_mesh_template`, checked with `validate_mesh_dict` when
+    caller-supplied. The OBJ writer emits exactly the faces
+    `part_faces` lists, so the partition invariant is part of what the
+    check enforces.
+    """
     betas = smpl_fit["betas"]
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
+    if mesh is not None:
+        validate_mesh_dict(mesh)
     rest_mesh = mesh or build_mesh(betas, template=template)
 
     if posed:
@@ -1228,7 +1434,10 @@ def from_skeleton(
     template: Optional[dict] = None,
     mesh: Optional[dict] = None,
 ) -> Tuple[dict, dict]:
-    """Convenience helper: fit SMPL to `skel` and build its skinned glTF dict."""
+    """Convenience helper: fit SMPL to `skel` and build its skinned glTF dict.
+
+    A caller-supplied `mesh` is validated as in `to_skinned_gltf`.
+    """
     fit_res = smpl.fit(skel, model=model, template=template)
     gltf_doc = to_skinned_gltf(fit_res, mesh=mesh, template=template)
     return fit_res, gltf_doc

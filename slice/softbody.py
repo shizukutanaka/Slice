@@ -1071,6 +1071,14 @@ def rest_space_deltas(mesh_data: dict, fk: dict, world_deltas: Sequence[Vec3]) -
     bind matrices have identity linear parts, so the blended skinning linear map
     is the weighted sum of joint world rotations. Inverting that blend per vertex
     makes the morph target reproduce the posed-world displacement after LBS.
+
+    Precondition: `mesh_data` satisfies the invariants
+    `mesh.validate_mesh_dict` checks, as produced by `build_mesh` /
+    `load_mesh_template`. The rows are indexed directly here without
+    re-checking — a negative joint index would wrap to the last joint's
+    rotation and a negative weight can make the blend ill-conditioned —
+    and the simulation entry points validate a caller-supplied
+    `mesh_data` before it reaches this function.
     """
     out: List[Vec3] = []
     rotations = fk["world_rotations"]
@@ -1115,6 +1123,13 @@ def _mesh_and_fk(
     mesh_data: Optional[dict] = None,
     template: Optional[dict] = None,
 ) -> Tuple[dict, dict]:
+    # A caller-supplied mesh_data bypasses both producers of valid
+    # meshes (build_mesh / load_mesh_template), so it is checked
+    # against the invariants they guarantee before the solver and
+    # skinning consume it — see mesh.validate_mesh_dict for what a
+    # malformed dict would otherwise corrupt silently.
+    if mesh_data is not None:
+        mesh_mod.validate_mesh_dict(mesh_data)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest_mesh = mesh_data or mesh_mod.build_mesh(fit["betas"], template=template)
@@ -1141,6 +1156,13 @@ def simulate_mesh(
     Returns posed-world deformed vertices, world displacements, rest-space morph
     deltas, and solver diagnostics. The result is suitable for glTF morph-target
     export or direct OBJ/JSON vertex replacement.
+
+    `mesh_data` is an optional prebuilt rest mesh under the same
+    contract as the exporters' `mesh=`: a dict from `build_mesh` or
+    `load_mesh_template`, checked with `mesh.validate_mesh_dict` when
+    caller-supplied (a repeated-index face, for one, would otherwise
+    flip the solver's watertightness test and silently disable volume
+    preservation).
     """
     if settle_seconds <= 0:
         raise ValueError("settle_seconds must be positive")
@@ -1212,6 +1234,9 @@ def simulate_clip(
     The particle state carries forward across frames, so skeletal acceleration
     produces lag, overshoot, and decaying jiggle instead of independent per-frame
     deformation. Per-frame `rest_deltas` can be exported as morph targets.
+
+    `mesh_data` is an optional prebuilt rest mesh, validated as in
+    `simulate_mesh`.
     """
     frames = clip.get("frames") or []
     if not frames:

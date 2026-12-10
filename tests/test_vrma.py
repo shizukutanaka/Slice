@@ -13,7 +13,7 @@ import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
 
-from slice import anim3d, bitmap, evaluate, knowledge, pipeline, rest, vrm, vrma
+from slice import anim3d, bitmap, evaluate, knowledge, pipeline, rest, smpl, vrm, vrma
 
 
 class _TestHandler(rest.Handler):
@@ -61,6 +61,66 @@ class TestVrma1Export(unittest.TestCase):
         # 1 hips translation + 22 bone rotations
         self.assertEqual(len(anim["channels"]), 1 + len(vrm.SMPL_TO_VRM1_BONES))
         self.assertEqual(anim["channels"][0]["target"], {"node": 0, "path": "translation"})
+
+    def test_vrma_rejects_malformed_template(self):
+        # The VRMA half of the template pass-through contract:
+        # to_vrma_gltf read template["j_template"] / ["j_shapedirs"]
+        # directly and never passed through any check, so a malformed
+        # dict corrupted the export silently — a NaN or infinite joint
+        # landed in the node translations and in the GLB JSON chunk as
+        # a bare NaN/Infinity token (invalid JSON), a 25th joint point
+        # and a 4-component point were silently dropped, an empty
+        # j_shapedirs silently disabled shape variation, and a bool was
+        # silently read as 0/1 — while a beyond-float32 value only
+        # exploded as an OverflowError deep in the float packing and
+        # missing keys were a bare KeyError. The entry point now
+        # rejects the classes load_template rejects, with ValueError.
+        points = [list(p) for p in smpl.J_TEMPLATE]
+
+        def tpl(**over):
+            t = {"j_template": points, "j_shapedirs": smpl.J_SHAPEDIRS}
+            t.update(over)
+            return t
+
+        cases = [
+            ("nan_j_template",
+             tpl(j_template=[[float("nan"), 0.0, 0.0]] + points[1:])),
+            ("inf_j_template",
+             tpl(j_template=[[float("inf"), 0.0, 0.0]] + points[1:])),
+            ("beyond_float32",
+             tpl(j_template=[[1e300, 0.0, 0.0]] + points[1:])),
+            ("short_j_template", tpl(j_template=points[:-1])),
+            ("long_j_template",
+             tpl(j_template=points + [[0.0, 0.0, 0.0]])),
+            ("long_point",
+             tpl(j_template=[[0.0, 0.0, 0.0, 0.0]] + points[1:])),
+            ("bool_point",
+             tpl(j_template=[[True, 0.0, 0.0]] + points[1:])),
+            ("empty_shapedirs", tpl(j_shapedirs=[])),
+            ("short_shapedirs_basis",
+             tpl(j_shapedirs=[smpl.J_SHAPEDIRS[0][:-1]])),
+            ("missing_shapedirs", {"j_template": points}),
+            ("missing_j_template", {"j_shapedirs": smpl.J_SHAPEDIRS}),
+            ("non_dict_template", "not-a-dict"),
+        ]
+        for name, t in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    vrma.to_vrma_gltf(self.clip, template=t)
+                with self.assertRaises(ValueError):
+                    vrma.export_vrma_bytes(self.clip, template=t)
+
+        # A valid hand-built template still flows through, and the
+        # built-in defaults wrapped as a dict give the default nodes.
+        good = tpl(name="hand_built")
+        doc = vrma.to_vrma_gltf(self.clip, template=good)
+        self.assertEqual(len(doc["nodes"]), len(vrm.SMPL_TO_VRM1_BONES))
+        default_tpl = {"j_template": smpl.J_TEMPLATE,
+                       "j_shapedirs": smpl.J_SHAPEDIRS}
+        self.assertEqual(
+            vrma.to_vrma_gltf(self.clip, template=default_tpl)["nodes"],
+            vrma.to_vrma_gltf(self.clip)["nodes"],
+        )
 
     def test_vrma_binary_rest_cli_and_viewer(self):
         blob = vrma.export_vrma_bytes(self.clip, name="BinWalk")

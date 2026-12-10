@@ -135,6 +135,48 @@ class TestTextureAndMorphTargets3D(unittest.TestCase):
         self.assertEqual(tex["width"], 64)
         self.assertTrue(tex["png_bytes"].startswith(b"\x89PNG\r\n\x1a\n"))
 
+    def test_bake_texture_rejects_malformed_fit(self):
+        # The fit-dict sibling of the template guard above:
+        # bake_texture_from_image read smpl_fit["betas"] /
+        # ["thetas"] / ["transl"] directly, so a missing key escaped
+        # as a bare KeyError, a short transl as a bare IndexError,
+        # and a NaN coefficient surfaced as an unrelated conversion
+        # error deep in the bake. The entry now checks the dict with
+        # smpl.validate_fit_dict first.
+        base = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+                "transl": (0.0, 0.0, 0.0)}
+
+        def var(**kw):
+            f = dict(base)
+            f.update(kw)
+            return f
+
+        cases = [
+            ("nan_betas", var(betas=[float("nan")] + [0.0] * 9)),
+            ("nan_thetas", var(thetas=[float("nan")] + [0.0] * 71)),
+            ("missing_betas",
+             {k: v for k, v in base.items() if k != "betas"}),
+            ("missing_thetas",
+             {k: v for k, v in base.items() if k != "thetas"}),
+            ("short_transl", var(transl=[0.0, 0.0])),
+            ("long_betas", var(betas=[0.0] * 11)),
+            ("string_betas", var(betas="1234567890")),
+            ("non_dict", [1, 2, 3]),
+        ]
+        for name, f in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    texture3d.bake_texture_from_image(
+                        self.bmp, self.skel, f,
+                        depth_result=self.d_res, size=64,
+                    )
+
+        # A valid hand-built fit still bakes.
+        tex = texture3d.bake_texture_from_image(
+            self.bmp, self.skel, base, depth_result=self.d_res, size=64,
+        )
+        self.assertEqual(tex["width"], 64)
+
     def test_export_textured_glb_structure(self):
         blob = texture3d.export_textured_glb(
             self.bmp,

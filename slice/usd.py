@@ -307,11 +307,25 @@ def export_usda(
     texture_asset: Optional[str] = None,
     template: Optional[dict] = None,
 ) -> str:
-    """Export a posed SMPL-24 `smpl.fit()` result as OpenUSD ASCII (`.usda`)."""
+    """Export a posed SMPL-24 `smpl.fit()` result as OpenUSD ASCII (`.usda`).
+
+    Missing keys fall back to the neutral fit, but values that are
+    present are checked with `smpl.validate_fit_dict` (on the
+    effective dict, after the fallbacks): a NaN coefficient otherwise
+    landed in the document text as `nan`, a string `betas` was
+    silently reinterpreted digit by digit, and a short `thetas`
+    escaped as a bare IndexError.
+    """
     prim_name = _sanitize_prim(name)
+    if not isinstance(fit, dict):
+        raise ValueError("fit must be a dict as produced by smpl.fit")
     betas = fit.get("betas") or [0.0] * smpl.NUM_BETAS
     thetas = fit.get("thetas") or [0.0] * (smpl.NUM_JOINTS * 3)
-    transl = tuple(float(v) for v in (fit.get("transl") or (0.0, 0.0, 0.0)))
+    transl_in = fit.get("transl") or (0.0, 0.0, 0.0)
+    smpl.validate_fit_dict(
+        {"betas": betas, "thetas": thetas, "transl": transl_in}, "fit"
+    )
+    transl = tuple(float(v) for v in transl_in)
     quats = [
         smpl.rotmat_to_quat(smpl.rodrigues(thetas[i * 3:(i + 1) * 3]))
         for i in range(smpl.NUM_JOINTS)

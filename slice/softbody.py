@@ -1137,6 +1137,11 @@ def _mesh_and_fk(
     # see smpl.validate_template_dict.
     if template:
         smpl.validate_template_dict(template)
+    # And for the fit dict itself: it bypasses smpl.fit, and a NaN
+    # coefficient would propagate through the same FK anchors into the
+    # simulated vertices while a missing key escaped as a bare
+    # KeyError — see smpl.validate_fit_dict.
+    smpl.validate_fit_dict(fit)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest_mesh = mesh_data or mesh_mod.build_mesh(fit["betas"], template=template)
@@ -1174,6 +1179,10 @@ def simulate_mesh(
     `template` is an optional SMPL joint template dict as produced by
     `smpl.load_template`, checked with `smpl.validate_template_dict`
     when caller-supplied.
+
+    `fit` itself is checked with `smpl.validate_fit_dict` (in
+    `_mesh_and_fk`, which `simulate_clip`'s first frame also passes
+    through).
     """
     if settle_seconds <= 0:
         raise ValueError("settle_seconds must be positive")

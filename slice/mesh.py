@@ -910,7 +910,14 @@ def to_skinned_gltf(
     `template` is an optional SMPL joint template dict as produced by
     `smpl.load_template`, checked the same way with
     `smpl.validate_template_dict`.
+
+    `smpl_fit` itself is checked with `smpl.validate_fit_dict`: handed
+    a fit dict directly, this exporter otherwise read its keys raw —
+    a NaN coefficient propagated through forward kinematics into the
+    packed vertex data, a missing key escaped as a bare KeyError, and
+    a string `betas` was silently reinterpreted digit by digit.
     """
+    smpl.validate_fit_dict(smpl_fit, "smpl_fit")
     betas = smpl_fit["betas"]
     thetas = smpl_fit["thetas"]
     transl = smpl_fit["transl"]
@@ -1407,7 +1414,12 @@ def export_obj(
     vertex (1, 2, 3) through `float` per character). The `schema` /
     `state` provenance keys the header line copies are likewise
     required up front instead of failing with a bare KeyError.
+
+    `smpl_fit` itself is checked with `smpl.validate_fit_dict`, as in
+    `to_skinned_gltf`: a NaN coefficient otherwise landed in the OBJ
+    text as `nan`, and a missing key as a bare KeyError.
     """
+    smpl.validate_fit_dict(smpl_fit, "smpl_fit")
     betas = smpl_fit["betas"]
     if template:
         smpl.validate_template_dict(template)

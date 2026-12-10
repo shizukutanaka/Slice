@@ -269,6 +269,44 @@ class TestSoftBodySimulation(unittest.TestCase):
         res = softbody.simulate_mesh(fit, template=good, settle_seconds=0.01)
         self.assertEqual(res["state"], PREDICTED)
 
+    def test_simulate_mesh_rejects_malformed_fit(self):
+        # The fit-dict sibling of the mesh_data / template guards
+        # above: a fit dict handed straight to simulate_mesh bypasses
+        # smpl.fit, and _mesh_and_fk read its keys raw — a NaN
+        # coefficient propagated through the FK anchors into the
+        # simulated vertices, and a missing key escaped as a bare
+        # KeyError. The funnel now checks the dict with
+        # smpl.validate_fit_dict before solving.
+        base = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+                "transl": (0.0, 0.0, 0.0)}
+
+        def var(**kw):
+            f = dict(base)
+            f.update(kw)
+            return f
+
+        cases = [
+            ("nan_betas", var(betas=[float("nan")] + [0.0] * 9)),
+            ("nan_thetas", var(thetas=[float("nan")] + [0.0] * 71)),
+            ("missing_betas",
+             {k: v for k, v in base.items() if k != "betas"}),
+            ("missing_transl",
+             {k: v for k, v in base.items() if k != "transl"}),
+            ("short_thetas", var(thetas=[0.0] * 71)),
+            ("short_transl", var(transl=[0.0, 0.0])),
+            ("long_betas", var(betas=[0.0] * 11)),
+            ("string_betas", var(betas="1234567890")),
+            ("non_dict", [1, 2, 3]),
+        ]
+        for name, f in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    softbody.simulate_mesh(f, settle_seconds=0.01)
+
+        # A valid fit still simulates.
+        res = softbody.simulate_mesh(base, settle_seconds=0.01)
+        self.assertEqual(res["state"], PREDICTED)
+
     def test_compact_report_rejects_incomplete_result(self):
         # compact_report copies six provenance keys verbatim into
         # exports; a dict missing one failed with a bare KeyError.

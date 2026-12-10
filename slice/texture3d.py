@@ -150,6 +150,12 @@ def bake_texture_from_image(
     direct key reads below otherwise let a missing key escape as a
     bare KeyError and a NaN coefficient surface as an unrelated
     conversion error deep in the bake.
+
+    `depth_result` is checked with `depth.validate_depth_result`:
+    only its `px_per_m` is read here, but a non-dict result escaped
+    as a bare AttributeError, a string `px_per_m` as a bare float()
+    error, a NaN one was silently replaced by the clamp floor, and
+    an infinite one overflowed mid-bake.
     """
     if size < 32 or size > 2048:
         raise ValueError("texture size must be between 32 and 2048")
@@ -161,6 +167,8 @@ def bake_texture_from_image(
     if template:
         smpl.validate_template_dict(template)
     smpl.validate_fit_dict(smpl_fit, "smpl_fit")
+    if depth_result is not None:
+        depth.validate_depth_result(depth_result)
 
     d_res = depth_result if depth_result is not None else depth.estimate(skel)
     betas = smpl_fit["betas"]

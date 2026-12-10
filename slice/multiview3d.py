@@ -59,6 +59,17 @@ def _vnorm(a: Vec3) -> float:
     return math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
 
 
+def _is_finite_number(value: object) -> bool:
+    # mirrors the same helper in smpl/depth (duplicated rather than
+    # imported private, as elsewhere in this codebase)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _vunit(a: Vec3) -> Vec3:
     n = _vnorm(a)
     if n < 1e-12:
@@ -188,13 +199,51 @@ class Camera3D:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Camera3D":
-        R = tuple(tuple(float(c) for c in row) for row in d["R"])
-        t = tuple(float(c) for c in d["t"])
+        """Rebuild a camera from a `to_dict` dict, checking the shape
+        `to_dict` guarantees and raising ValueError on any violation.
+
+        The unchecked reads this replaces let a missing key escape as
+        a bare KeyError, a NaN focal length through into NaN
+        projections presented as calibrated output, a wrong-shaped
+        `R`/`t` through into bare unpack/index errors in the
+        projection math, a negative width through (where `look_at`,
+        the other constructor, rejects it), and a float width through
+        as a silently truncated int. Nothing is repaired.
+        """
+        if not isinstance(d, dict):
+            raise ValueError("camera must be a dict as produced by Camera3D.to_dict")
+        for key in ("fx", "fy", "cx", "cy", "width", "height", "R", "t"):
+            if key not in d:
+                raise ValueError(f"camera is missing required key '{key}'")
+        for key in ("fx", "fy"):
+            if not _is_finite_number(d[key]) or d[key] <= 0:
+                raise ValueError(f"'{key}' must be a positive finite number")
+        for key in ("cx", "cy"):
+            if not _is_finite_number(d[key]):
+                raise ValueError(f"'{key}' must be a finite number")
+        for key in ("width", "height"):
+            if isinstance(d[key], bool) or not isinstance(d[key], int) \
+                    or d[key] <= 0:
+                raise ValueError(f"'{key}' must be a positive integer")
+        raw_R = d["R"]
+        if not isinstance(raw_R, (list, tuple)) or len(raw_R) != 3:
+            raise ValueError("'R' must have 3 rows of 3 finite numbers")
+        rows = []
+        for i, row in enumerate(raw_R):
+            if not isinstance(row, (list, tuple)) or len(row) != 3 \
+                    or any(not _is_finite_number(c) for c in row):
+                raise ValueError(f"'R[{i}]' must have 3 finite numbers")
+            rows.append(tuple(float(c) for c in row))
+        raw_t = d["t"]
+        if not isinstance(raw_t, (list, tuple)) or len(raw_t) != 3 \
+                or any(not _is_finite_number(c) for c in raw_t):
+            raise ValueError("'t' must have 3 finite numbers")
         return cls(
             fx=float(d["fx"]), fy=float(d["fy"]),
             cx=float(d["cx"]), cy=float(d["cy"]),
             width=int(d["width"]), height=int(d["height"]),
-            R=R, t=t, name=str(d.get("name", "cam")),
+            R=tuple(rows), t=tuple(float(c) for c in raw_t),
+            name=str(d.get("name", "cam")),
         )
 
 

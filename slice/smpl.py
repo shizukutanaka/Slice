@@ -990,6 +990,12 @@ def fit(
     supplied. Every output field carries the Slice honesty contract:
     SMPL parameters are always `state = "predicted"`.
 
+    `depth_result` is an optional depth result dict as produced by
+    `slice.depth.estimate` (or `multiview3d.triangulate_skeletons`);
+    a caller-supplied one is checked with
+    `depth.validate_depth_result` and rejected with ValueError when
+    it violates the invariants the producers guarantee.
+
     `template` is an optional SMPL joint template dict as produced by
     `load_template`; a caller-supplied one is checked with
     `validate_template_dict` and rejected with ValueError when it
@@ -1001,7 +1007,16 @@ def fit(
         # gate below just skipped refinement) and returned an
         # unrefined fit indistinguishable from a refined one
         raise ValueError("iterations must be a non-negative integer")
-    d_res = depth_result or depth_mod.estimate(skel, model=model)
+    if depth_result is not None:
+        # a caller-supplied result bypasses depth.estimate, the one
+        # boundary that guarantees the joints_m shape; an unchecked
+        # dict let NaN coordinates propagate into a NaN fit presented
+        # as normal, and a falsy non-dict was silently replaced by a
+        # fresh estimate via the old `or` fallback
+        depth_mod.validate_depth_result(depth_result)
+        d_res = depth_result
+    else:
+        d_res = depth_mod.estimate(skel, model=model)
     if template:
         validate_template_dict(template)
     j_tpl = template["j_template"] if template else J_TEMPLATE

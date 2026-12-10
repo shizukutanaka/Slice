@@ -242,6 +242,90 @@ class TestSMPLFitting(unittest.TestCase):
         self.assertEqual(tpl["j_template"][0], (flt_max, -flt_max, 0.0))
         self.assertEqual(tpl["j_shapedirs"][0][0], (flt_max, 0.0, 0.0))
 
+    def test_validate_template_dict_accepts_producer_shapes(self):
+        # The accepted side of the template pass-through contract,
+        # pinned: what load_template returns (tuples, defaulted
+        # shapedirs), a hand-built dict in the same shape (lists or
+        # tuples, with or without a name — test_mesh.py's
+        # custom-template case builds one), and the built-in defaults
+        # wrapped as a dict all pass, and the check does not mutate
+        # the dict.
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({"j_template": [list(p) for p in smpl.J_TEMPLATE]}, f)
+            path = f.name
+        candidates = [
+            smpl.load_template(path),
+            {"j_template": [list(p) for p in smpl.J_TEMPLATE],
+             "j_shapedirs": [[list(p) for p in basis]
+                             for basis in smpl.J_SHAPEDIRS]},
+            {"name": "hand_built",
+             "j_template": smpl.J_TEMPLATE,
+             "j_shapedirs": smpl.J_SHAPEDIRS},
+            {"j_template": smpl.J_TEMPLATE, "j_shapedirs": smpl.J_SHAPEDIRS},
+        ]
+        for cand in candidates:
+            snapshot = repr(cand)
+            self.assertIsNone(smpl.validate_template_dict(cand))
+            self.assertEqual(repr(cand), snapshot)
+
+    def test_validate_template_dict_rejects_malformed(self):
+        # The dict-boundary mirror of the load_template rejection
+        # tables above: every class the loader rejects in JSON is
+        # rejected here too, plus the dict-only classes the consumers
+        # otherwise met as silent corruption (an extra joint point or
+        # a 4-component point silently dropped, an empty j_shapedirs
+        # silently disabling shape variation) or as a bare KeyError /
+        # IndexError (missing keys, a short template).
+        valid_points = [list(p) for p in smpl.J_TEMPLATE]
+        valid_basis = [[0.0, 0.0, 0.0] for _ in range(24)]
+
+        def tpl(**over):
+            t = {"j_template": valid_points, "j_shapedirs": [valid_basis]}
+            t.update(over)
+            return t
+
+        cases = [
+            ("not_a_dict", [1, 2, 3], "dict"),
+            ("missing_j_template", {"j_shapedirs": [valid_basis]}, "j_template"),
+            ("missing_j_shapedirs", {"j_template": valid_points}, "j_shapedirs"),
+            ("short_template", tpl(j_template=valid_points[:-1]), "j_template"),
+            ("long_template",
+             tpl(j_template=valid_points + [[0.0, 0.0, 0.0]]), "j_template"),
+            ("scalar_point", tpl(j_template=[0.0] + valid_points[1:]), "j_template[0]"),
+            ("short_point",
+             tpl(j_template=[[0.0, 0.0]] + valid_points[1:]), "j_template[0]"),
+            ("long_point",
+             tpl(j_template=[[0.0, 0.0, 0.0, 0.0]] + valid_points[1:]), "j_template[0]"),
+            ("nonfinite_point",
+             tpl(j_template=[[float("nan"), 0.0, 0.0]] + valid_points[1:]), "j_template[0]"),
+            ("inf_point",
+             tpl(j_template=[[float("inf"), 0.0, 0.0]] + valid_points[1:]), "j_template[0]"),
+            ("bool_point",
+             tpl(j_template=[[True, 0.0, 0.0]] + valid_points[1:]), "j_template[0]"),
+            ("beyond_float32",
+             tpl(j_template=[[1e300, 0.0, 0.0]] + valid_points[1:]), "float32"),
+            ("empty_shapedirs", tpl(j_shapedirs=[]), "j_shapedirs"),
+            ("scalar_shapedirs_basis", tpl(j_shapedirs=[0.0]), "j_shapedirs[0]"),
+            ("short_shapedirs_basis",
+             tpl(j_shapedirs=[valid_basis[:-1]]), "j_shapedirs[0]"),
+            ("nonfinite_shapedirs_point",
+             tpl(j_shapedirs=[[[float("nan"), 0.0, 0.0]] + valid_basis[1:]]),
+             "j_shapedirs[0][0]"),
+        ]
+        for name, payload, marker in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError) as ctx:
+                    smpl.validate_template_dict(payload)
+                self.assertIn(marker, str(ctx.exception))
+
+    def test_fit_defaults_missing_template_name(self):
+        # load_template defaults a missing name instead of rejecting
+        # it; fit applies the same default to a caller-supplied dict
+        # rather than failing with a bare KeyError.
+        tpl = {"j_template": smpl.J_TEMPLATE, "j_shapedirs": smpl.J_SHAPEDIRS}
+        res = smpl.fit(Skeleton(100, 100), template=tpl)
+        self.assertEqual(res["model_source"], "external_smpl_template")
+
 
 if __name__ == "__main__":
     unittest.main()

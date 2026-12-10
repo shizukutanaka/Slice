@@ -239,6 +239,79 @@ class TestSoftBodySimulation(unittest.TestCase):
                         mesh_data=m,
                     )
 
+    def test_simulate_rejects_malformed_template(self):
+        # The template= sibling of the mesh_data guard above: a
+        # caller-supplied template bypasses smpl.load_template, and a
+        # NaN joint position would propagate through the FK anchors
+        # into the simulated vertices without any error. The simulate
+        # entry points validate it via _mesh_and_fk before solving.
+        fit = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+               "transl": (0.0, 0.0, 0.0)}
+        bad = {
+            "j_template": [[float("nan"), 0.0, 0.0]]
+                          + [list(p) for p in smpl.J_TEMPLATE][1:],
+            "j_shapedirs": smpl.J_SHAPEDIRS,
+        }
+        with self.assertRaises(ValueError) as ctx:
+            softbody.simulate_mesh(fit, template=bad, settle_seconds=0.01)
+        self.assertIn("j_template[0]", str(ctx.exception))
+        with self.assertRaises(ValueError):
+            softbody.simulate_clip(
+                {"betas": [0.0] * 10, "fps": 24.0,
+                 "frames": [{"thetas": [0.0] * 72,
+                             "transl": (0.0, 0.0, 0.0),
+                             "frame": 0, "time_s": 0.0}]},
+                template=bad,
+            )
+        # A valid hand-built template is accepted by both.
+        good = {"j_template": [list(p) for p in smpl.J_TEMPLATE],
+                "j_shapedirs": smpl.J_SHAPEDIRS}
+        res = softbody.simulate_mesh(fit, template=good, settle_seconds=0.01)
+        self.assertEqual(res["state"], PREDICTED)
+
+    def test_compact_report_rejects_incomplete_result(self):
+        # compact_report copies six provenance keys verbatim into
+        # exports; a dict missing one failed with a bare KeyError.
+        # It now names the missing key in a ValueError.
+        fit = _fit()
+        result = softbody.simulate_mesh(fit, settle_seconds=0.02)
+        for key in ("schema", "state", "basis", "solver",
+                    "neural_model", "diagnostics"):
+            with self.subTest(key=key):
+                broken = {k: v for k, v in result.items() if k != key}
+                with self.assertRaises(ValueError) as ctx:
+                    softbody.compact_report(broken)
+                self.assertIn(key, str(ctx.exception))
+        with self.assertRaises(ValueError):
+            softbody.compact_report([1, 2, 3])
+
+    def test_animated_gltf_rejects_malformed_softbody_frames(self):
+        # to_animated_gltf validates the frame structure of a
+        # caller-supplied softbody_result up front: a frame without
+        # its index previously survived until the uncompressed
+        # fallback path (softbody_basis=0) died on it with a bare
+        # KeyError, and a result missing a provenance key died the
+        # same way inside compact_report.
+        seq = _waving_sequence(3)
+        clip = anim3d.fit_sequence(seq, fps=24.0, smooth_window=1, iterations=4)
+        result = softbody.simulate_clip(clip, substeps_per_frame=1)
+
+        broken = dict(result)
+        broken["frames"] = [dict(fr) for fr in result["frames"]]
+        del broken["frames"][0]["frame"]
+        with self.assertRaises(ValueError) as ctx:
+            anim3d.to_animated_gltf(clip, softbody_result=broken, softbody_basis=0)
+        self.assertIn("frame", str(ctx.exception))
+
+        broken = dict(result)
+        del broken["diagnostics"]
+        with self.assertRaises(ValueError) as ctx:
+            anim3d.to_animated_gltf(clip, softbody_result=broken)
+        self.assertIn("diagnostics", str(ctx.exception))
+
+        with self.assertRaises(ValueError):
+            anim3d.to_animated_gltf(clip, softbody_result=[1, 2, 3])
+
     def test_static_simulation_is_finite_deterministic_and_honest(self):
         fit = _fit()
         a = softbody.simulate_mesh(fit, settle_seconds=0.08)

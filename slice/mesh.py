@@ -269,7 +269,14 @@ def build_mesh(
     radial_segments: int = 10,
     rings: int = 3,
 ) -> dict:
-    """Build a rest-pose parametric SMPL-24 skinned human mesh."""
+    """Build a rest-pose parametric SMPL-24 skinned human mesh.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`; a caller-supplied one is checked with
+    `smpl.validate_template_dict` before use.
+    """
+    if template:
+        smpl.validate_template_dict(template)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest = smpl.rest_joints(betas, j_template=j_tpl, j_shapedirs=j_sd)
@@ -899,10 +906,16 @@ def to_skinned_gltf(
     ValueError when it violates the invariants those producers
     guarantee, because the exporter packs its arrays into the document
     verbatim.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked the same way with
+    `smpl.validate_template_dict`.
     """
     betas = smpl_fit["betas"]
     thetas = smpl_fit["thetas"]
     transl = smpl_fit["transl"]
+    if template:
+        smpl.validate_template_dict(template)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
 
@@ -1380,8 +1393,24 @@ def export_obj(
     caller-supplied. The OBJ writer emits exactly the faces
     `part_faces` lists, so the partition invariant is part of what the
     check enforces.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked with `smpl.validate_template_dict`.
+
+    `softbody_result` is an optional result dict from
+    `softbody.simulate_mesh` (or the first frame of a
+    `softbody.simulate_clip` result, as `unity` assembles). Its
+    `vertices` replace the posed mesh's, so they are checked before
+    use: the writer formats them verbatim, and a non-finite component
+    would land in the OBJ text as `nan`/`inf` while a string row would
+    be silently reinterpreted digit by digit (`"123"` parses as the
+    vertex (1, 2, 3) through `float` per character). The `schema` /
+    `state` provenance keys the header line copies are likewise
+    required up front instead of failing with a bare KeyError.
     """
     betas = smpl_fit["betas"]
+    if template:
+        smpl.validate_template_dict(template)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     if mesh is not None:
@@ -1395,10 +1424,29 @@ def export_obj(
         )
         out_mesh = skin_mesh(rest_mesh, fk)
         if softbody_result is not None:
-            if len(softbody_result.get("vertices") or ()) != len(out_mesh["vertices"]):
+            if not isinstance(softbody_result, dict):
+                raise ValueError(
+                    "softbody_result must be a dict as produced by "
+                    "softbody.simulate_mesh"
+                )
+            for key in ("schema", "state"):
+                if key not in softbody_result:
+                    raise ValueError(
+                        f"softbody_result is missing required key '{key}'"
+                    )
+            sb_vertices = softbody_result.get("vertices")
+            if not isinstance(sb_vertices, (list, tuple)) or len(sb_vertices) != len(out_mesh["vertices"]):
                 raise ValueError("softbody vertices must match mesh vertices length")
+            for i, v in enumerate(sb_vertices):
+                if not isinstance(v, (list, tuple)) or len(v) != 3 or any(
+                    _mesh_number(c) is None for c in v
+                ):
+                    raise ValueError(
+                        f"'softbody vertices[{i}]' must be a 3-element list "
+                        "of finite numbers"
+                    )
             out_mesh = dict(out_mesh)
-            out_mesh["vertices"] = [tuple(map(float, v)) for v in softbody_result["vertices"]]
+            out_mesh["vertices"] = [tuple(map(float, v)) for v in sb_vertices]
             out_mesh["normals"] = _compute_normals(out_mesh["vertices"], out_mesh["faces"])
             out_mesh["basis"] = out_mesh["basis"] + " + neural surrogate soft-body deformation"
     else:
@@ -1436,7 +1484,8 @@ def from_skeleton(
 ) -> Tuple[dict, dict]:
     """Convenience helper: fit SMPL to `skel` and build its skinned glTF dict.
 
-    A caller-supplied `mesh` is validated as in `to_skinned_gltf`.
+    A caller-supplied `mesh` is validated as in `to_skinned_gltf`, and
+    a caller-supplied `template` as in `smpl.fit`.
     """
     fit_res = smpl.fit(skel, model=model, template=template)
     gltf_doc = to_skinned_gltf(fit_res, mesh=mesh, template=template)

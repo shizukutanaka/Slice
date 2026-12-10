@@ -511,6 +511,84 @@ class GeometricDepthEstimator(DepthEstimator):
         }
 
 
+def _is_finite_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+# Largest finite float32 value. Metric joint coordinates in a depth
+# result feed SMPL fitting, whose outputs are stored as float32, so a
+# finite double beyond this range only overflows later (the fit's
+# squared-error arithmetic already returns inf well before it).
+# Mirrors the same guard in smpl._is_float32_number (smpl imports
+# depth, so the helper cannot be shared from there).
+_FLOAT32_MAX = 3.4028234663852886e38  # (2 - 2**-23) * 2**127
+
+
+def _is_float32_number(value: object) -> bool:
+    return _is_finite_number(value) and abs(value) <= _FLOAT32_MAX
+
+
+def validate_depth_result(result: dict) -> None:
+    """Check a caller-supplied depth result dict against the invariants
+    `estimate` guarantees, raising ValueError on any violation.
+
+    A depth result handed straight to `smpl.fit` or the texture bake
+    bypasses `estimate`, and the consumers themselves do not defend
+    against a malformed dict — mostly they fail *silently* on one: a
+    NaN or infinite joint coordinate propagates through the fit into
+    a NaN `transl` and NaN `joints_3d` presented as a normal result,
+    a huge coordinate turns `fit_error_m` into inf, a non-finite
+    `px_per_m` silently drops or corrupts the reprojection error,
+    and a missing key or a non-dict entry escapes as a bare KeyError /
+    TypeError / AttributeError. Each check below mirrors what the
+    producers emit: `joints_m` maps joint names to entries carrying
+    finite float32-range `x`/`y`/`z` metric coordinates, an optional
+    finite `confidence`, and an optional string `xy_state` (the two
+    optional fields are the ones `smpl.fit` reads with defaults —
+    the multi-view producer omits both). `px_per_m` is optional (the
+    multi-view producer omits it) but must be a finite number when
+    present. Nothing is repaired and the dict is not mutated.
+    """
+    if not isinstance(result, dict):
+        raise ValueError(
+            "depth_result must be a dict as produced by depth.estimate"
+        )
+    if "joints_m" not in result:
+        raise ValueError("depth_result is missing required key 'joints_m'")
+    joints_m = result["joints_m"]
+    if not isinstance(joints_m, dict):
+        raise ValueError("'joints_m' must be a dict of joint entries")
+    for name, entry in joints_m.items():
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"'joints_m[{name}]' must be a dict with x/y/z coordinates"
+            )
+        for axis in ("x", "y", "z"):
+            if axis not in entry:
+                raise ValueError(
+                    f"'joints_m[{name}]' is missing required key '{axis}'"
+                )
+            if not _is_float32_number(entry[axis]):
+                raise ValueError(
+                    f"'joints_m[{name}][{axis}]' must be a finite number "
+                    "within the float32 range"
+                )
+        if "confidence" in entry and not _is_finite_number(entry["confidence"]):
+            raise ValueError(
+                f"'joints_m[{name}][confidence]' must be a finite number"
+            )
+        if "xy_state" in entry and not isinstance(entry["xy_state"], str):
+            raise ValueError(f"'joints_m[{name}][xy_state]' must be a string")
+    px_per_m = result.get("px_per_m")
+    if px_per_m is not None and not _is_finite_number(px_per_m):
+        raise ValueError("'px_per_m' must be a finite number")
+
+
 def estimate(
     skel: Skeleton,
     *,

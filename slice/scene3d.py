@@ -41,12 +41,19 @@ _PERSON_PALETTE: Tuple[Tuple[float, float, float, float], ...] = (
 
 
 def _fk_for(fit_res: dict, template: Optional[dict] = None) -> dict:
+    # A caller-supplied template bypasses load_template; check it at
+    # this funnel like the other template consumers do, instead of
+    # picking keys individually — a partial dict silently mixed the
+    # caller's half with the built-in defaults, and malformed contents
+    # (NaN joints, a short point list) propagated into the FK result
+    # or escaped as a bare IndexError. Both call sites happen to pass
+    # the dict through smpl.fit / mesh.build_mesh first, which check
+    # it incidentally, but the helper does not rely on that ordering.
     kw = {}
-    if template is not None:
-        if "j_template" in template:
-            kw["j_template"] = template["j_template"]
-        if "j_shapedirs" in template:
-            kw["j_shapedirs"] = template["j_shapedirs"]
+    if template:
+        smpl.validate_template_dict(template)
+        kw["j_template"] = template["j_template"]
+        kw["j_shapedirs"] = template["j_shapedirs"]
     return smpl.forward_kinematics(
         fit_res["betas"], fit_res["thetas"], fit_res["transl"], **kw
     )

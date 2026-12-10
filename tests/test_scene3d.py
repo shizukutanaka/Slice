@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 from slice import __main__ as cli
-from slice import bitmap, evaluate, pipeline, scene3d, softbody
+from slice import bitmap, evaluate, pipeline, scene3d, smpl, softbody
 
 
 def _blender_bin() -> str | None:
@@ -117,6 +117,63 @@ class TestScene3D(unittest.TestCase):
         obj_plain = scene3d.export_scene_obj(scene)
         obj_soft = scene3d.export_scene_obj(scene, include_softbody=True, softbody_settle=0.05)
         self.assertNotEqual(obj_plain, obj_soft)
+
+    def test_scene_fk_rejects_malformed_template(self):
+        # The scene3d half of the template pass-through contract:
+        # _fk_for picked whichever of j_template / j_shapedirs was
+        # present and passed the contents through unchecked, so a
+        # partial dict silently mixed the caller's half with the
+        # built-in defaults, NaN joints propagated into all 24 FK
+        # joints, and a short point list escaped as a bare IndexError.
+        # The public entries were only shielded incidentally —
+        # reconstruct_scene and export_scene_obj pass the same dict
+        # through smpl.fit / mesh.build_mesh first — so the funnel now
+        # checks the dict itself, and all three surfaces reject what
+        # load_template rejects, with ValueError.
+        fit_res = smpl.fit(self.skels[0])
+        points = [list(p) for p in smpl.J_TEMPLATE]
+
+        def tpl(**over):
+            t = {"j_template": points, "j_shapedirs": smpl.J_SHAPEDIRS}
+            t.update(over)
+            return t
+
+        cases = [
+            ("nan_j_template",
+             tpl(j_template=[[float("nan"), 0.0, 0.0]] + points[1:])),
+            ("beyond_float32",
+             tpl(j_template=[[1e300, 0.0, 0.0]] + points[1:])),
+            ("short_j_template", tpl(j_template=points[:-1])),
+            ("long_j_template",
+             tpl(j_template=points + [[0.0, 0.0, 0.0]])),
+            ("empty_shapedirs", tpl(j_shapedirs=[])),
+            ("missing_shapedirs", {"j_template": points}),
+            ("missing_j_template", {"j_shapedirs": smpl.J_SHAPEDIRS}),
+            ("non_dict_template", "not-a-dict"),
+        ]
+        scene = scene3d.reconstruct_scene(self.skels)
+        for name, t in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    scene3d._fk_for(fit_res, template=t)
+                with self.assertRaises(ValueError):
+                    scene3d.reconstruct_scene(self.skels, template=t)
+                with self.assertRaises(ValueError):
+                    scene3d.export_scene_obj(scene, template=t)
+
+        # A valid hand-built template still flows through all three,
+        # and _fk_for's result matches the no-template default when
+        # the template carries the built-in values.
+        good = tpl(name="hand_built")
+        fk = scene3d._fk_for(fit_res, template=good)
+        self.assertEqual(len(fk["joints"]), smpl.NUM_JOINTS)
+        self.assertEqual(fk["joints"], scene3d._fk_for(fit_res)["joints"])
+        self.assertEqual(
+            scene3d.reconstruct_scene(self.skels, template=good)["person_count"], 2
+        )
+        self.assertIn(
+            "o Person_01", scene3d.export_scene_obj(scene, template=good)
+        )
 
     def test_collision_separation_guard(self):
         # Two identical skeletons at the exact same pixel location must be separated.

@@ -141,9 +141,20 @@ def bake_texture_from_image(
     size: int = 256,
     template: Optional[dict] = None,
 ) -> dict:
-    """Bake a UV-mapped PNG texture for `smpl_fit` by projecting `bmp` onto the mesh."""
+    """Bake a UV-mapped PNG texture for `smpl_fit` by projecting `bmp` onto the mesh.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked with `smpl.validate_template_dict`.
+    """
     if size < 32 or size > 2048:
         raise ValueError("texture size must be between 32 and 2048")
+    # A caller-supplied template bypasses load_template, and the direct
+    # key reads below run before mesh.build_mesh — its incidental
+    # downstream check — so a missing key escaped as a bare KeyError
+    # and a non-dict template as a TypeError. Check the dict here, at
+    # the entry, like the other template consumers do.
+    if template:
+        smpl.validate_template_dict(template)
 
     d_res = depth_result if depth_result is not None else depth.estimate(skel)
     betas = smpl_fit["betas"]

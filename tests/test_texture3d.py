@@ -83,6 +83,58 @@ class TestTextureAndMorphTargets3D(unittest.TestCase):
         self.assertGreater(red_px, 50)
         self.assertGreater(blue_px, 50)
 
+    def test_bake_texture_rejects_malformed_template(self):
+        # The texture3d half of the template pass-through contract:
+        # bake_texture_from_image read template["j_template"] /
+        # ["j_shapedirs"] directly, before mesh.build_mesh — the
+        # incidental downstream check — ever ran, so a missing key
+        # escaped as a bare KeyError and a non-dict template as a
+        # TypeError, while the content classes were only rejected
+        # because build_mesh happened to run downstream. The entry now
+        # checks the dict first, so it rejects what load_template
+        # rejects, with ValueError.
+        points = [list(p) for p in smpl.J_TEMPLATE]
+
+        def tpl(**over):
+            t = {"j_template": points, "j_shapedirs": smpl.J_SHAPEDIRS}
+            t.update(over)
+            return t
+
+        cases = [
+            ("nan_j_template",
+             tpl(j_template=[[float("nan"), 0.0, 0.0]] + points[1:])),
+            ("beyond_float32",
+             tpl(j_template=[[1e300, 0.0, 0.0]] + points[1:])),
+            ("short_j_template", tpl(j_template=points[:-1])),
+            ("long_j_template",
+             tpl(j_template=points + [[0.0, 0.0, 0.0]])),
+            ("empty_shapedirs", tpl(j_shapedirs=[])),
+            ("missing_shapedirs", {"j_template": points}),
+            ("missing_j_template", {"j_shapedirs": smpl.J_SHAPEDIRS}),
+            ("non_dict_template", "not-a-dict"),
+        ]
+        for name, t in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    texture3d.bake_texture_from_image(
+                        self.bmp, self.skel, self.fit_res,
+                        depth_result=self.d_res, size=64, template=t,
+                    )
+                with self.assertRaises(ValueError):
+                    texture3d.export_textured_glb(
+                        self.bmp, self.skel, self.fit_res,
+                        depth_result=self.d_res, size=64, template=t,
+                    )
+
+        # A valid hand-built template still bakes.
+        good = tpl(name="hand_built")
+        tex = texture3d.bake_texture_from_image(
+            self.bmp, self.skel, self.fit_res,
+            depth_result=self.d_res, size=64, template=good,
+        )
+        self.assertEqual(tex["width"], 64)
+        self.assertTrue(tex["png_bytes"].startswith(b"\x89PNG\r\n\x1a\n"))
+
     def test_export_textured_glb_structure(self):
         blob = texture3d.export_textured_glb(
             self.bmp,

@@ -33,6 +33,14 @@ def sheet(skels: Sequence, cols: Optional[int] = None,
     Each skeleton is letterboxed into a `cell`x`cell` square via the
     aspect-preserving scale already inside `render.overlay`.
     """
+    if isinstance(cell, bool) or not isinstance(cell, int) or cell < 1:
+        # cell=0 silently tiled into a degenerate sheet and a
+        # negative cell built a corrupt Bitmap; NaN escaped as a
+        # bare multiplication TypeError
+        raise ValueError("cell must be a positive integer")
+    if cols is not None and (isinstance(cols, bool)
+                             or not isinstance(cols, int) or cols < 1):
+        raise ValueError("cols must be a positive integer")
     n = len(skels)
     if n == 0:
         return Bitmap.new(cell, cell, bg)

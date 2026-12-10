@@ -40,6 +40,10 @@ def vectors(a: Skeleton, b: Skeleton,
     When the two skeletons declare different image sizes, b's
     coordinates are first rescaled into a's frame — the displacement
     then assumes the same scene seen at two resolutions."""
+    if math.isnan(min_confidence):
+        # `confidence < NaN` is False, so a NaN floor silently
+        # disabled the filter and measured prior movement as motion
+        raise ValueError("min_confidence must not be NaN")
     sx, sy, _ = _scale_into(a, b)
     out: Dict[str, tuple] = {}
     for name, ja in a.joints.items():

@@ -35,7 +35,9 @@ def analyze(skel: Skeleton, frame_w: int, frame_h: int) -> Optional[dict]:
     """{headroom, footroom, side_gap, center_offset, body_fraction,
     thirds_zone} — all fractions of frame dims."""
     b = bounds(skel)
-    if not b or not frame_w or not frame_h:
+    if not b or not frame_w or not frame_h or frame_w < 0 or frame_h < 0:
+        # negative dimensions slipped past the falsy check and came
+        # back as nonsense fractions (body_fraction < 0, gaps > 1)
         return None
     hj = skel.joints.get("head")
     head = (hj.x, hj.y) if hj and hj.state == "observed" else None

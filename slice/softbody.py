@@ -544,6 +544,10 @@ class NeuralConstitutiveModel:
         This is deliberately small and dependency-free so calibration experiments
         can run inside Slice without external ML frameworks.
         """
+        if isinstance(epochs, bool) or not isinstance(epochs, int):
+            # a NaN or fractional count slipped past `epochs <= 0`
+            # and escaped as a bare range() TypeError
+            raise ValueError("epochs must be a positive integer")
         if epochs <= 0:
             raise ValueError("epochs must be positive")
         if not math.isfinite(learning_rate) or learning_rate <= 0:
@@ -907,8 +911,10 @@ class NeuralSurrogateSoftBodySolver:
         rest_lengths: Optional[Sequence[float]] = None,
     ) -> None:
         """Advance one semi-implicit Euler step toward current anatomical anchors."""
-        if dt <= 0.0:
-            raise ValueError("dt must be positive")
+        if not math.isfinite(dt) or dt <= 0.0:
+            # NaN satisfied `dt <= 0` being False and poisoned every
+            # position; inf did the same in a single step
+            raise ValueError("dt must be positive and finite")
         if len(anchors) != self.count:
             raise ValueError("anchors length must match mesh vertices")
 
@@ -1183,9 +1189,28 @@ def simulate_mesh(
     `fit` itself is checked with `smpl.validate_fit_dict` (in
     `_mesh_and_fk`, which `simulate_clip`'s first frame also passes
     through).
+
+    The scalar knobs are checked here, at the funnel every caller
+    (REST, CLI, scene export) passes through: a NaN `settle_seconds`
+    slipped past the old `<= 0` comparison and escaped as a bare
+    `round()` error, an infinite one as an OverflowError, and a huge
+    one asked for millions of solver steps. The 5-second ceiling is
+    the REST boundary's own contract for this parameter, applied here
+    so direct callers share it. A non-finite `dt` was worse: `dt=inf`
+    took one infinite step and returned NaN vertices as a normal
+    result. A NaN `ground_y` silently disabled the ground plane and
+    was echoed into the solver report.
     """
-    if settle_seconds <= 0:
-        raise ValueError("settle_seconds must be positive")
+    settle_seconds = float(settle_seconds)
+    if not math.isfinite(settle_seconds) or settle_seconds <= 0:
+        raise ValueError("settle_seconds must be positive and finite")
+    if settle_seconds > 5.0:
+        raise ValueError("settle_seconds must be at most 5 seconds")
+    dt = float(dt)
+    if not math.isfinite(dt) or dt <= 0:
+        raise ValueError("dt must be positive and finite")
+    if ground_y is not None and not math.isfinite(float(ground_y)):
+        raise ValueError("ground_y must be finite")
     rest_mesh, fk = _mesh_and_fk(fit, mesh_data=mesh_data, template=template)
     anchors = mesh_mod.skin_mesh(rest_mesh, fk)["vertices"]
     solver = NeuralSurrogateSoftBodySolver(
@@ -1269,7 +1294,19 @@ def simulate_clip(
     frames = clip.get("frames") or []
     if not frames:
         raise ValueError("clip contains no frames")
-    requested_substeps = max(1, int(substeps_per_frame))
+    # The REST boundary caps this parameter at 16; without the same
+    # check here, a NaN escaped as a bare int() error and a huge count
+    # (10**6 measured) hung the solver for minutes per frame. The
+    # range is the boundary's own contract, applied at the funnel.
+    if isinstance(substeps_per_frame, bool):
+        raise ValueError("substeps_per_frame must be an integer between 1 and 16")
+    try:
+        requested_substeps = int(substeps_per_frame)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(
+            "substeps_per_frame must be an integer between 1 and 16") from None
+    if requested_substeps != substeps_per_frame or not 1 <= requested_substeps <= 16:
+        raise ValueError("substeps_per_frame must be an integer between 1 and 16")
     fps = max(1e-6, float(clip.get("fps") or 24.0))
     frame_dt = 1.0 / fps
     # `substeps_per_frame` is a requested minimum, not a license to use an

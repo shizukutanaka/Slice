@@ -21,6 +21,18 @@ def render(skel: Skeleton, width: Optional[int] = None,
            height: Optional[int] = None, sigma: float = 5.0,
            predicted_gain: float = 0.3) -> Bitmap:
     """Grayscale heatmap; intensity ≈ confidence × gaussian(x, y)."""
+    for label, dim in (("width", width), ("height", height)):
+        if dim is not None and (isinstance(dim, bool)
+                                or not isinstance(dim, int) or dim < 0):
+            # a negative dimension is truthy, so it bypassed the
+            # `or` fallback below and built a corrupt Bitmap
+            raise ValueError(f"{label} must be a non-negative integer")
+    if not math.isfinite(sigma) or sigma <= 0:
+        # sigma=0 divided by zero inside the gaussian; NaN escaped
+        # as a bare int() error
+        raise ValueError("sigma must be positive and finite")
+    if not math.isfinite(predicted_gain) or predicted_gain < 0:
+        raise ValueError("predicted_gain must be finite and non-negative")
     w = width or skel.image_width
     h = height or skel.image_height
     out = Bitmap.new(w, h, (0, 0, 0, 255))
@@ -46,6 +58,10 @@ def render(skel: Skeleton, width: Optional[int] = None,
 
 def max_at(bmp: Bitmap, x: int, y: int, radius: int = 2) -> int:
     """Peak heatmap value within `radius` of (x, y)."""
+    if isinstance(radius, bool) or not isinstance(radius, int) or radius < 0:
+        # a negative radius scanned an empty window and reported 0 —
+        # "no heat here" — for any bitmap
+        raise ValueError("radius must be a non-negative integer")
     best = 0
     for yy in range(y - radius, y + radius + 1):
         for xx in range(x - radius, x + radius + 1):

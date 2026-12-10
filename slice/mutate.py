@@ -18,6 +18,10 @@ RGBA = Tuple[int, int, int, int]
 
 def add_noise(bmp: Bitmap, amount: int = 30, *, seed: int = 0) -> Bitmap:
     """Uniform per-pixel channel jitter."""
+    if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+        # a negative amount escaped as a bare randrange error and a
+        # NaN as a bare TypeError, neither naming the parameter
+        raise ValueError("amount must be a non-negative integer")
     rng = random.Random(seed)
     out = Bitmap.new(bmp.width, bmp.height, (0, 0, 0, 255))
     for y in range(bmp.height):

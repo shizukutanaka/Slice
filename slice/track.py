@@ -70,6 +70,11 @@ def track(frames: Sequence[Skeleton],
     the frames. Linked assignments report both the number of compared
     ratios and their mean absolute difference in `proportion_check`.
     """
+    if math.isnan(max_jump_torso) or max_jump_torso < 0:
+        # every comparison against NaN is False, so a NaN threshold
+        # silently unlinked even identical frames (a new track per
+        # frame); a negative threshold is not a distance
+        raise ValueError("max_jump_torso must be a non-negative number")
     out: List[dict] = []
     tracks: List[dict] = []
     next_id = 0

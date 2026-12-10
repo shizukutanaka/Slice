@@ -13,6 +13,7 @@ background region the border can't reach is a hole. Small holes
 
 from __future__ import annotations
 
+import math
 from typing import List, Optional
 
 from .bitmap import Bitmap
@@ -47,6 +48,10 @@ def _regions(mask: List[bytearray], w: int, h: int,
 
 def analyze(bmp: Bitmap, min_hole: int = 12) -> Optional[dict]:
     """{components, holes, hole_areas, euler, fg_px} or None."""
+    if isinstance(min_hole, float) and math.isnan(min_hole):
+        # `len(region) >= NaN` is False, so a NaN floor silently
+        # reported every real hole as noise (holes: 0)
+        raise ValueError("min_hole must not be NaN")
     small = bmp.downscale(256)
     est = HeuristicPoseEstimator()
     mask = est._mask(small)

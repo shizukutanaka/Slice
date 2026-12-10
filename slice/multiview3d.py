@@ -113,6 +113,13 @@ class Camera3D:
         name: str = "cam",
     ) -> "Camera3D":
         """Construct a pinhole camera at `position` looking toward `target`."""
+        if not math.isfinite(fov_deg) or not 0.0 < fov_deg < 180.0:
+            # fov=0 divided by tan(0) below; a NaN fov produced a
+            # camera whose focal lengths were NaN, labelled calibrated
+            raise ValueError("fov_deg must be in (0, 180)")
+        for label, dim in (("width", width), ("height", height)):
+            if isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0:
+                raise ValueError(f"{label} must be a positive integer")
         pos = (float(position[0]), float(position[1]), float(position[2]))
         tgt = (float(target[0]), float(target[1]), float(target[2]))
         up_v = (float(up[0]), float(up[1]), float(up[2]))
@@ -203,6 +210,21 @@ def orbit_rig(
     height_px: int = 480,
 ) -> List[Camera3D]:
     """Create a ring of calibrated pinhole cameras orbiting `target`."""
+    if isinstance(n_views, bool) or not isinstance(n_views, int) \
+            or n_views < 2:
+        # the max(2, ...) floor below silently turned a request for
+        # 0, 1 or NaN views into a 2-camera rig
+        raise ValueError("n_views must be an integer of at least 2")
+    if not math.isfinite(radius) or radius <= 0:
+        # a NaN radius produced cameras whose rotation matrices were
+        # all NaN; a negative one mirrored the ring through the target
+        raise ValueError("radius must be positive and finite")
+    if not math.isfinite(height):
+        raise ValueError("height must be finite")
+    if azimuths_deg is not None:
+        for az in azimuths_deg:
+            if not math.isfinite(float(az)):
+                raise ValueError("azimuths_deg must be finite")
     if azimuths_deg is None:
         if n_views == 2:
             azimuths_deg = (0.0, 90.0)

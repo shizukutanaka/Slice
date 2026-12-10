@@ -19,6 +19,7 @@ be evidence.
 
 from __future__ import annotations
 
+import math
 from typing import Dict, List, Optional, Tuple
 
 from .skeleton import Skeleton
@@ -122,6 +123,10 @@ def compare(a: dict, b: dict,
     "basis": str}. With no shared observed features the verdict is
     honestly None rather than a guess.
     """
+    if math.isnan(threshold):
+        # `dist <= NaN` is False, so a NaN threshold silently judged
+        # even identical feature vectors as different people
+        raise ValueError("threshold must not be NaN")
     va, vb = a.get("vector", {}), b.get("vector", {})
     shared = sorted(set(va) & set(vb))
     # a feature predicted on either side is prior-table geometry,

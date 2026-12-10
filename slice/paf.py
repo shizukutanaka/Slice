@@ -41,6 +41,16 @@ def field(skel: Skeleton, width: float = 6.0,
     Returns a list of {bone, dir, strength, cells:[(x,y)]} where cells
     are the stride-spaced grid points inside the bone's band.
     """
+    if not math.isfinite(width) or width <= 0:
+        # width=0 divided by zero in the band score; NaN escaped as
+        # a bare int() error in the window bounds
+        raise ValueError("width must be positive and finite")
+    if isinstance(stride, bool) or not isinstance(stride, int) or stride < 1:
+        # stride=0 escaped as a bare range() error; a negative stride
+        # silently produced a field with zero cells for every bone
+        raise ValueError("stride must be a positive integer")
+    if not math.isfinite(predicted_gain) or predicted_gain < 0:
+        raise ValueError("predicted_gain must be finite and non-negative")
     out: List[dict] = []
     w, h = skel.image_width, skel.image_height
     for ja, jb in BONES:

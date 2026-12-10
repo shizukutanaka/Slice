@@ -53,6 +53,11 @@ def joint_stats(skels: Iterable[Skeleton]) -> Dict[str, dict]:
 
 def weakest_joints(stats: Dict[str, dict], n: int = 5) -> List[str]:
     """Joint names with the lowest observed rate (blind spots)."""
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        # a negative n sliced from the end and silently dropped the
+        # weakest joint from the "weakest" list; a non-integer n
+        # escaped as a bare slice TypeError
+        raise ValueError("n must be a non-negative integer")
     return [name for name, _ in
             sorted(stats.items(),
                    key=lambda kv: kv[1]["observed_rate"])[:n]]

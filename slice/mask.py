@@ -40,6 +40,11 @@ def coverage(mask: List[bytearray]) -> float:
 
 def to_bitmap(mask: List[bytearray], width: int, height: int,
               fg=_FG, bg=_BG) -> Bitmap:
+    for label, dim in (("width", width), ("height", height)):
+        if isinstance(dim, bool) or not isinstance(dim, int) or dim < 0:
+            # a negative dimension built a corrupt Bitmap (negative
+            # width, empty data) that later reads misreport
+            raise ValueError(f"{label} must be a non-negative integer")
     out = Bitmap.new(width, height, bg)
     for y in range(min(height, len(mask))):
         row = mask[y]

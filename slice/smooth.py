@@ -24,6 +24,11 @@ def smooth(series: List[Skeleton], radius: int = 1) -> List[Skeleton]:
     center frame — only position is smoothed. Basis gets a
     `; smoothed` suffix: the position is now a temporal average,
     not the single-frame measurement the original basis names."""
+    if isinstance(radius, bool) or not isinstance(radius, int) or radius < 0:
+        # a negative radius emptied every window and escaped as a
+        # bare division-by-zero; a NaN radius silently averaged an
+        # arbitrary window
+        raise ValueError("radius must be a non-negative integer")
     n = len(series)
     out: List[Skeleton] = []
     for t in range(n):

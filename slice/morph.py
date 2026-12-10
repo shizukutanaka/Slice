@@ -64,8 +64,18 @@ def dilate(mask: Mask) -> Mask:
     return out
 
 
+def _check_iterations(iterations: int) -> None:
+    if isinstance(iterations, bool) or not isinstance(iterations, int) \
+            or iterations < 0:
+        # a non-integer count escaped as a bare range() TypeError; a
+        # negative one silently returned the mask untouched, looking
+        # like a successful clean
+        raise ValueError("iterations must be a non-negative integer")
+
+
 def open(mask: Mask, iterations: int = 1) -> Mask:
     """Erode then dilate — removes isolated specks < ~2px."""
+    _check_iterations(iterations)
     out = mask
     for _ in range(iterations):
         out = erode(out)
@@ -76,6 +86,7 @@ def open(mask: Mask, iterations: int = 1) -> Mask:
 
 def close(mask: Mask, iterations: int = 1) -> Mask:
     """Dilate then erode — fills one-pixel holes inside regions."""
+    _check_iterations(iterations)
     out = mask
     for _ in range(iterations):
         out = dilate(out)

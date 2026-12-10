@@ -109,6 +109,134 @@ def _fk_for_clip(
     return smpl.forward_kinematics(betas, thetas, transl, **kw)
 
 
+def _validate_clip_frame(frame: object, index: int, *, full: bool) -> None:
+    label = f"clip['frames'][{index}]"
+    if not isinstance(frame, dict):
+        raise ValueError(f"{label} must be a dict as produced by fit_sequence")
+    if "thetas" not in frame:
+        raise ValueError(f"{label} is missing required key 'thetas'")
+    smpl._validate_thetas(frame["thetas"], f"{label}['thetas']")
+    if "transl" not in frame:
+        raise ValueError(f"{label} is missing required key 'transl'")
+    smpl._validate_transl(frame["transl"], f"{label}['transl']")
+    if "time_s" not in frame:
+        raise ValueError(f"{label} is missing required key 'time_s'")
+    if not smpl._is_float32_number(frame["time_s"]):
+        raise ValueError(
+            f"{label}['time_s'] must be a finite number "
+            "within the float32 range"
+        )
+    if full:
+        if "quats" not in frame:
+            raise ValueError(f"{label} is missing required key 'quats'")
+        quats = frame["quats"]
+        if not isinstance(quats, (list, tuple)) or len(quats) != smpl.NUM_JOINTS:
+            raise ValueError(
+                f"{label}['quats'] must have {smpl.NUM_JOINTS} quaternions"
+            )
+        for j, q in enumerate(quats):
+            if not isinstance(q, (list, tuple)) or len(q) != 4:
+                raise ValueError(
+                    f"{label}['quats'][{j}] must be a 4-element list "
+                    "of finite numbers"
+                )
+            if any(not smpl._is_float32_number(c) for c in q):
+                raise ValueError(
+                    f"{label}['quats'][{j}] must contain only finite "
+                    "numbers within the float32 range"
+                )
+
+
+def validate_clip_core(clip: dict) -> None:
+    """Check the subset of the clip invariants the soft-body clip
+    simulator relies on, raising ValueError on any violation.
+
+    `softbody.simulate_clip` reads only `betas`, `fps`, and each
+    frame's `thetas` / `transl` / `time_s` (plus the frame index it
+    copies into its result), so hand-built clips carrying just those
+    fields stay valid here even though the exporters require the full
+    `fit_sequence` shape (`validate_clip_dict`). The one check that is
+    not a shape mirror is `fps`: the simulator's
+    `max(1e-6, float(fps))` clamp turns a zero, negative, or NaN fps
+    into a 1e-6 rate, i.e. a ~240M-substep frame step that effectively
+    hangs, so a non-positive or non-finite fps is rejected instead of
+    clamped.
+    """
+    if not isinstance(clip, dict):
+        raise ValueError("clip must be a dict as produced by fit_sequence")
+    if "betas" not in clip:
+        raise ValueError("clip is missing required key 'betas'")
+    smpl._validate_betas(clip["betas"], "clip['betas']")
+    if "fps" not in clip:
+        raise ValueError("clip is missing required key 'fps'")
+    fps = clip["fps"]
+    if isinstance(fps, bool) or not isinstance(fps, (int, float)) \
+            or not math.isfinite(fps) or fps <= 0:
+        raise ValueError("clip['fps'] must be a positive finite number")
+    frames = clip.get("frames")
+    if not isinstance(frames, (list, tuple)) or not frames:
+        raise ValueError("clip contains no frames")
+    for i, frame in enumerate(frames):
+        _validate_clip_frame(frame, i, full=False)
+        if "frame" not in frame:
+            raise ValueError(
+                f"clip['frames'][{i}] is missing required key 'frame'"
+            )
+        if isinstance(frame["frame"], bool) \
+                or not isinstance(frame["frame"], int):
+            raise ValueError(f"clip['frames'][{i}]['frame'] must be an int")
+
+
+def validate_clip_dict(clip: dict) -> None:
+    """Check a caller-supplied clip dict against the invariants
+    `fit_sequence` guarantees, raising ValueError on any violation.
+
+    A clip dict handed straight to the animated exporters bypasses
+    `fit_sequence`, the one boundary that rejects malformed clips, and
+    the consumers themselves do not defend against a malformed dict —
+    mostly they fail *silently* on one: a NaN joint angle, translation,
+    or quaternion is packed into the glTF binary as a NaN float (and
+    written as `nan` text by the BVH/USD exporters), a missing
+    `betas` is silently replaced with the zero shape by the USD/VRMA
+    exporters' `or` default, an `n_frames` that disagrees with the
+    frame list is copied verbatim into the export provenance, and a
+    bool in `thetas` is silently read as 0/1 — while a missing key
+    escapes as a bare KeyError and a short `transl` as a bare
+    IndexError. Each check below mirrors a value `fit_sequence`
+    emits, so the pass-through boundary rejects what the producer
+    never produces; nothing is repaired and the dict is not mutated.
+    """
+    validate_clip_core(clip)
+    frames = clip["frames"]
+    for i, frame in enumerate(frames):
+        _validate_clip_frame(frame, i, full=True)
+    if "first_fit" not in clip:
+        raise ValueError("clip is missing required key 'first_fit'")
+    smpl.validate_fit_dict(clip["first_fit"], "clip['first_fit']")
+    if "basis" not in clip:
+        raise ValueError("clip is missing required key 'basis'")
+    if not isinstance(clip["basis"], str):
+        raise ValueError("clip['basis'] must be a string")
+    if "n_frames" not in clip:
+        raise ValueError("clip is missing required key 'n_frames'")
+    n_frames = clip["n_frames"]
+    if isinstance(n_frames, bool) or not isinstance(n_frames, int) \
+            or n_frames != len(frames):
+        raise ValueError("clip['n_frames'] must equal the number of frames")
+    if "duration_s" not in clip:
+        raise ValueError("clip is missing required key 'duration_s'")
+    duration = clip["duration_s"]
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) \
+            or not math.isfinite(duration) or duration < 0:
+        raise ValueError("clip['duration_s'] must be a finite number >= 0")
+    if "mean_fit_error_m" not in clip:
+        raise ValueError("clip is missing required key 'mean_fit_error_m'")
+    mean_err = clip["mean_fit_error_m"]
+    if isinstance(mean_err, bool) or not isinstance(mean_err, (int, float)) \
+            or not math.isfinite(mean_err):
+        raise ValueError("clip['mean_fit_error_m'] must be a finite number")
+
+
 def lock_feet_and_ground(
     clip: dict,
     *,
@@ -125,12 +253,14 @@ def lock_feet_and_ground(
 
     `template` is an optional SMPL joint template dict as produced by
     `smpl.load_template`, checked with `smpl.validate_template_dict`.
+
+    `clip` is a clip dict as produced by `fit_sequence`, checked with
+    `validate_clip_dict`.
     """
+    validate_clip_dict(clip)
     if template:
         smpl.validate_template_dict(template)
-    frames_in = clip.get("frames") or []
-    if not frames_in:
-        return dict(clip)
+    frames_in = clip["frames"]
 
     betas = clip["betas"]
     fps = max(1e-6, float(clip.get("fps") or 24.0))
@@ -364,7 +494,11 @@ def to_animated_gltf(
     structure itself (dict frames carrying `frame` and `rest_deltas`)
     is checked here so a malformed frame fails with a ValueError
     instead of a bare KeyError in the uncompressed fallback path.
+
+    `clip` is a clip dict as produced by `fit_sequence`, checked with
+    `validate_clip_dict`.
     """
+    validate_clip_dict(clip)
     frames = clip["frames"]
     if not frames:
         raise ValueError("clip contains no frames")
@@ -607,10 +741,12 @@ def export_bvh_3d(
 
     `template` is an optional SMPL joint template dict as produced by
     `smpl.load_template`, checked with `smpl.validate_template_dict`.
+
+    `clip` is a clip dict as produced by `fit_sequence`, checked with
+    `validate_clip_dict`.
     """
+    validate_clip_dict(clip)
     frames = clip["frames"]
-    if not frames:
-        raise ValueError("clip contains no frames")
     betas = clip["betas"]
     if template:
         smpl.validate_template_dict(template)
@@ -689,7 +825,14 @@ def export_bvh_3d(
 
 
 def bvh_3d_report(clip: dict) -> dict:
-    """JSON provenance sidecar for a multi-frame 3D BVH export."""
+    """JSON provenance sidecar for a multi-frame 3D BVH export.
+
+    `clip` is a clip dict as produced by `fit_sequence`, checked with
+    `validate_clip_dict` — the report copies its provenance keys
+    verbatim, so a clip whose `n_frames` disagrees with its frame list
+    would otherwise publish the disagreement as provenance.
+    """
+    validate_clip_dict(clip)
     return {
         "schema": "slice.smpl.bvh3d.report/1.0",
         "state": PREDICTED,

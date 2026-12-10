@@ -25,6 +25,7 @@ import math
 import random
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import anim3d
 from . import mesh as mesh_mod
 from . import smpl
 from .skeleton import PREDICTED
@@ -1247,7 +1248,15 @@ def simulate_clip(
 
     `mesh_data` is an optional prebuilt rest mesh, validated as in
     `simulate_mesh`; `template` likewise.
+
+    `clip` is checked with `anim3d.validate_clip_core` — the subset
+    of the `fit_sequence` shape this simulator reads (`betas`, `fps`,
+    and each frame's `thetas` / `transl` / `time_s` / `frame`). A
+    non-positive or NaN `fps` is rejected rather than clamped: the
+    `max(1e-6, ...)` rate clamp below would turn it into a ~240M
+    substep frame step that effectively hangs the simulation.
     """
+    anim3d.validate_clip_core(clip)
     frames = clip.get("frames") or []
     if not frames:
         raise ValueError("clip contains no frames")

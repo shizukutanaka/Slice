@@ -83,7 +83,27 @@ def human_description(
 
     `template` is an optional SMPL joint template dict as produced by
     `smpl.load_template`, checked with `smpl.validate_template_dict`.
+
+    `smpl_fit_or_clip` is a fit dict as produced by `smpl.fit` or a
+    clip dict as produced by `anim3d.fit_sequence`; the fit it carries
+    (its `first_fit`, or the dict itself) is checked with
+    `smpl.validate_fit_dict` — a NaN `betas` otherwise propagated
+    into the skeleton bone positions without any error.
     """
+    if not isinstance(smpl_fit_or_clip, dict):
+        raise ValueError(
+            "smpl_fit_or_clip must be a dict as produced by smpl.fit "
+            "or anim3d.fit_sequence"
+        )
+    if "first_fit" in smpl_fit_or_clip:
+        if "betas" not in smpl_fit_or_clip:
+            raise ValueError("clip is missing required key 'betas'")
+        smpl._validate_betas(smpl_fit_or_clip["betas"], "clip['betas']")
+        smpl.validate_fit_dict(
+            smpl_fit_or_clip["first_fit"], "clip['first_fit']"
+        )
+    else:
+        smpl.validate_fit_dict(smpl_fit_or_clip)
     betas = smpl_fit_or_clip["betas"]
     if template:
         smpl.validate_template_dict(template)

@@ -17,7 +17,7 @@ import base64
 import struct
 from typing import Dict, List, Optional, Sequence
 
-from . import mesh, smpl, vrm
+from . import anim3d, mesh, smpl, vrm
 from .skeleton import PREDICTED
 
 
@@ -37,7 +37,14 @@ def to_vrma_gltf(
 
     `template` is an optional SMPL joint template dict as produced by
     `smpl.load_template`, checked with `smpl.validate_template_dict`.
+
+    `clip` is a clip dict as produced by `anim3d.fit_sequence`,
+    checked with `anim3d.validate_clip_dict`: without the check, a
+    missing `betas` was silently replaced with the zero shape by the
+    `or` default below and NaN frame values were packed into the
+    binary buffer as NaN floats.
     """
+    anim3d.validate_clip_dict(clip)
     frames: Sequence[dict] = clip.get("frames") or []
     if not frames:
         raise ValueError("clip must contain at least one frame")

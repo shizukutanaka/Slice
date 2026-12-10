@@ -544,6 +544,69 @@ def validate_template_dict(template: dict) -> None:
         _validate_template_points(basis, f"j_shapedirs[{k}]")
 
 
+def _validate_betas(values: object, label: str) -> None:
+    if not isinstance(values, (list, tuple)) or not 1 <= len(values) <= NUM_BETAS:
+        raise ValueError(
+            f"{label} must have between 1 and {NUM_BETAS} shape coefficients"
+        )
+    if any(not _is_float32_number(b) for b in values):
+        raise ValueError(
+            f"{label} must contain only finite numbers "
+            "within the float32 range"
+        )
+
+
+def _validate_thetas(values: object, label: str) -> None:
+    if not isinstance(values, (list, tuple)) or len(values) != 3 * NUM_JOINTS:
+        raise ValueError(f"{label} must have {3 * NUM_JOINTS} floats")
+    if any(not _is_float32_number(t) for t in values):
+        raise ValueError(
+            f"{label} must contain only finite numbers "
+            "within the float32 range"
+        )
+
+
+def _validate_transl(values: object, label: str) -> None:
+    if not isinstance(values, (list, tuple)) or len(values) != 3:
+        raise ValueError(f"{label} must be a 3-element list of finite numbers")
+    if any(not _is_float32_number(c) for c in values):
+        raise ValueError(
+            f"{label} must contain only finite numbers "
+            "within the float32 range"
+        )
+
+
+def validate_fit_dict(fit: dict, label: str = "fit") -> None:
+    """Check a caller-supplied SMPL fit dict against the invariants
+    `fit` guarantees, raising ValueError on any violation.
+
+    A fit dict handed straight to the scene/clip exporters bypasses
+    `fit`, and the consumers themselves do not defend against a
+    malformed dict — mostly they fail *silently* on one: a NaN shape
+    coefficient or joint angle propagates through forward kinematics
+    into mesh vertices and lands in the glTF binary as a packed NaN
+    (and in OBJ/BVH text as `nan`), while a missing key escapes as a
+    bare KeyError and a short `transl` as a bare IndexError. Each check
+    below mirrors what `fit` emits: `betas` carries between 1 and
+    NUM_BETAS coefficients (the range `rest_joints` consumes — extra
+    coefficients would be silently dropped), `thetas` is the full
+    3 * NUM_JOINTS axis-angle vector `forward_kinematics` requires,
+    and `transl` is one 3D point. Nothing is repaired and the dict is
+    not mutated.
+    """
+    if not isinstance(fit, dict):
+        raise ValueError(f"{label} must be a dict as produced by smpl.fit")
+    if "betas" not in fit:
+        raise ValueError(f"{label} is missing required key 'betas'")
+    _validate_betas(fit["betas"], f"{label}['betas']")
+    if "thetas" not in fit:
+        raise ValueError(f"{label} is missing required key 'thetas'")
+    _validate_thetas(fit["thetas"], f"{label}['thetas']")
+    if "transl" not in fit:
+        raise ValueError(f"{label} is missing required key 'transl'")
+    _validate_transl(fit["transl"], f"{label}['transl']")
+
+
 def rest_joints(
     betas: Sequence[float],
     *,

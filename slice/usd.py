@@ -24,7 +24,7 @@ import struct
 import zlib
 from typing import List, Optional, Sequence, Tuple
 
-from . import mesh, smpl
+from . import anim3d, mesh, smpl
 from .skeleton import PREDICTED
 
 
@@ -336,7 +336,14 @@ def export_animated_usda(
     texture_asset: Optional[str] = None,
     template: Optional[dict] = None,
 ) -> str:
-    """Export a multi-frame `anim3d.fit_sequence()` clip as animated `.usda`."""
+    """Export a multi-frame `anim3d.fit_sequence()` clip as animated `.usda`.
+
+    `clip` is checked with `anim3d.validate_clip_dict`: without the
+    check, a missing `betas` was silently replaced with the zero
+    shape by the `or` default below and a NaN translation was written
+    into the document as a bare `nan` token.
+    """
+    anim3d.validate_clip_dict(clip)
     frames = clip.get("frames") or []
     if not frames:
         raise ValueError("clip must contain at least one frame")

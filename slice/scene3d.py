@@ -264,6 +264,82 @@ def _static_softbody_kwargs(
     }, result
 
 
+def _validate_scene_people(scene: dict, label: str) -> List[dict]:
+    if not isinstance(scene, dict):
+        raise ValueError(f"{label} must be a dict as produced by reconstruct_scene")
+    people = scene.get("people")
+    if not isinstance(people, (list, tuple)) or not people:
+        raise ValueError(f"{label} contains no people to export")
+    for i, person in enumerate(people):
+        if not isinstance(person, dict):
+            raise ValueError(f"{label}['people'][{i}] must be a person dict")
+        if "name" not in person:
+            raise ValueError(f"{label}['people'][{i}] is missing required key 'name'")
+        if not isinstance(person["name"], str):
+            raise ValueError(f"{label}['people'][{i}]['name'] must be a string")
+    return list(people)
+
+
+def validate_scene_dict(scene: dict) -> None:
+    """Check a caller-supplied scene dict against the invariants
+    `reconstruct_scene` guarantees, raising ValueError on any violation.
+
+    A scene dict handed straight to the scene exporters bypasses
+    `reconstruct_scene`, and the consumers themselves do not defend
+    against a malformed dict — mostly they fail *silently* on one: a
+    NaN `world_offset_m` is copied into the glTF node extras and lands
+    in the JSON as a bare `NaN` token, and a NaN fit propagates
+    through skinning into the mesh (and into OBJ text as `nan`), while
+    a missing key escapes as a bare KeyError and a non-dict scene as
+    an AttributeError. Each person is checked for the fields the
+    exporters read: `name`, the `smpl_fit` (via
+    `smpl.validate_fit_dict`), `world_offset_m`, and
+    `camera_distance_m`. Nothing is repaired and the dict is not
+    mutated.
+    """
+    people = _validate_scene_people(scene, "scene")
+    for i, person in enumerate(people):
+        label = f"scene['people'][{i}]"
+        if "smpl_fit" not in person:
+            raise ValueError(f"{label} is missing required key 'smpl_fit'")
+        smpl.validate_fit_dict(person["smpl_fit"], f"{label}['smpl_fit']")
+        if "world_offset_m" not in person:
+            raise ValueError(f"{label} is missing required key 'world_offset_m'")
+        smpl._validate_transl(
+            person["world_offset_m"], f"{label}['world_offset_m']"
+        )
+        if "camera_distance_m" not in person:
+            raise ValueError(
+                f"{label} is missing required key 'camera_distance_m'"
+            )
+        if not smpl._is_float32_number(person["camera_distance_m"]):
+            raise ValueError(
+                f"{label}['camera_distance_m'] must be a finite number "
+                "within the float32 range"
+            )
+
+
+def validate_animated_scene_dict(scene: dict) -> None:
+    """Check a caller-supplied animated scene dict against the
+    invariants `reconstruct_animated_scene` guarantees, raising
+    ValueError on any violation.
+
+    The animated counterpart of `validate_scene_dict`: each person is
+    checked for the fields `to_animated_scene_gltf` reads — `name`
+    and the person's `clip`, which is checked with
+    `anim3d.validate_clip_dict`, so a malformed clip fails here with
+    the clip's reason instead of escaping as a bare KeyError (or, for
+    NaN frame values, being packed into the merged glTF binary as
+    NaN floats).
+    """
+    people = _validate_scene_people(scene, "animated scene")
+    for i, person in enumerate(people):
+        label = f"animated scene['people'][{i}]"
+        if "clip" not in person:
+            raise ValueError(f"{label} is missing required key 'clip'")
+        anim3d.validate_clip_dict(person["clip"])
+
+
 def to_scene_gltf(
     scene: dict,
     *,
@@ -273,7 +349,12 @@ def to_scene_gltf(
     softbody_settle: float = 0.28,
     neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> dict:
-    """Combine all people in a reconstructed 3D scene into one skinned glTF 2.0 dict."""
+    """Combine all people in a reconstructed 3D scene into one skinned glTF 2.0 dict.
+
+    `scene` is a scene dict as produced by `reconstruct_scene`,
+    checked with `validate_scene_dict`.
+    """
+    validate_scene_dict(scene)
     people = scene.get("people") or []
     if not people:
         raise ValueError("scene contains no people to export")
@@ -473,7 +554,12 @@ def export_scene_obj(
     softbody_settle: float = 0.28,
     neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> str:
-    """Serialize all people in a 3D scene as a multi-object Wavefront OBJ."""
+    """Serialize all people in a 3D scene as a multi-object Wavefront OBJ.
+
+    `scene` is a scene dict as produced by `reconstruct_scene`,
+    checked with `validate_scene_dict`.
+    """
+    validate_scene_dict(scene)
     people = scene.get("people") or []
     if not people:
         raise ValueError("scene contains no people to export")
@@ -730,7 +816,13 @@ def to_animated_scene_gltf(
     softbody_basis: int = 12,
     neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> dict:
-    """Combine all tracked animated people into one multi-armature animated glTF 2.0 dict."""
+    """Combine all tracked animated people into one multi-armature animated glTF 2.0 dict.
+
+    `anim_scene` is an animated scene dict as produced by
+    `reconstruct_animated_scene`, checked with
+    `validate_animated_scene_dict`.
+    """
+    validate_animated_scene_dict(anim_scene)
     people = anim_scene.get("people") or []
     if not people:
         raise ValueError("animated scene contains no people to export")

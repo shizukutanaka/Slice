@@ -10,6 +10,7 @@ consumer can judge the chain of assumptions, not just the kg.
 
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 from .skeleton import Skeleton
@@ -22,6 +23,14 @@ _DENSITY = 1.04       # kg/L soft tissue
 def estimate(skel: Skeleton, area_px: float,
              mean_width_px: Optional[float] = None) -> Optional[dict]:
     """{kg, volume_l, height_cm, state} — None without a body span."""
+    if not math.isfinite(area_px):
+        # NaN slipped past the `area_px <= 0` guard below (all its
+        # comparisons are False) and came back as NaN kg labelled
+        # "estimated"; inf likewise returned infinite kg
+        raise ValueError("area_px must be finite")
+    if mean_width_px is not None and (not math.isfinite(mean_width_px)
+                                      or mean_width_px < 0):
+        raise ValueError("mean_width_px must be finite and non-negative")
     hj = skel.joints.get("head")
     top = (hj.x, hj.y) if hj and hj.state == "observed" else None
     lo = max((j.y for j in skel.joints.values()

@@ -13,6 +13,7 @@ subject is reported, never guessed.
 
 from __future__ import annotations
 
+import math
 from typing import Optional, Tuple
 
 from .bitmap import Bitmap
@@ -57,6 +58,13 @@ def suggest(bmp: Bitmap, *, margin: float = 0.1,
     shorter side, centered, until the rect matches; the result is
     always clamped to the frame.
     """
+    if not math.isfinite(margin) or margin < 0:
+        # a negative margin shrank the window past the person and
+        # returned a 0x0 crop as an "observed" suggestion; NaN
+        # escaped as a bare int() error
+        raise ValueError("margin must be finite and non-negative")
+    if aspect is not None and (not math.isfinite(aspect) or aspect <= 0):
+        raise ValueError("aspect must be positive and finite")
     box = person_bbox(bmp)
     if box is None:
         return {

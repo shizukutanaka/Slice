@@ -43,7 +43,9 @@ def estimate(skel: Skeleton, frame_h: Optional[int] = None) -> dict:
     ground_y = max(y for _, y in supports)
     out["ground_y"] = round(ground_y, 1)
 
-    if frame_h and ground_y >= frame_h - 3:
+    if frame_h is not None and frame_h > 0 and ground_y >= frame_h - 3:
+        # a negative frame_h is truthy, so it always satisfied this
+        # comparison and reported every stance as cropped
         out["contact"] = "cropped"
         out["reasons"].append("support_at_frame_edge")
         return out

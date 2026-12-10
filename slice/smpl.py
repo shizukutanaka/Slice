@@ -995,6 +995,12 @@ def fit(
     `validate_template_dict` and rejected with ValueError when it
     violates the invariants `load_template` guarantees.
     """
+    if isinstance(iterations, bool) or not isinstance(iterations, int) \
+            or iterations < 0:
+        # a NaN or negative count silently behaved as 0 (the `> 0`
+        # gate below just skipped refinement) and returned an
+        # unrefined fit indistinguishable from a refined one
+        raise ValueError("iterations must be a non-negative integer")
     d_res = depth_result or depth_mod.estimate(skel, model=model)
     if template:
         validate_template_dict(template)

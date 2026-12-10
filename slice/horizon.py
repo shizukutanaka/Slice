@@ -41,6 +41,10 @@ _ASSUMED_HEIGHT_CM = 170.0
 def estimate(skel: Skeleton,
              camera_height_cm: float = 160.0) -> dict:
     """Ground-line and camera-roll cues for one skeleton."""
+    if not math.isfinite(camera_height_cm) or camera_height_cm < 0:
+        # a NaN height came back as a NaN horizon_y labelled
+        # "estimated"; a negative height is not a camera position
+        raise ValueError("camera_height_cm must be finite and non-negative")
     feet = None
     used = None
     for pair in _PAIRS:

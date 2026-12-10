@@ -27,6 +27,11 @@ def _skin_like(r: int, g: int, b: int) -> bool:
 def sample(bmp: Bitmap, x: float, y: float, radius: int = 4,
            mask: Optional[list] = None) -> dict:
     """Color stats in a square window around (x, y)."""
+    if isinstance(radius, bool) or not isinstance(radius, int) or radius < 0:
+        # a negative radius scanned an empty window and reported
+        # {"pixels": 0} — indistinguishable from a genuinely empty
+        # neighbourhood; a NaN radius escaped as a bare TypeError
+        raise ValueError("radius must be a non-negative integer")
     n = skin = 0
     sr = sg = sb = 0
     x0, y0 = int(x) - radius, int(y) - radius

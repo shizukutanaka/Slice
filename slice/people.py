@@ -12,6 +12,7 @@ output says "candidate components", never "people detected".
 
 from __future__ import annotations
 
+import math
 from typing import List
 
 from .bitmap import Bitmap
@@ -51,6 +52,10 @@ def candidates(bmp: Bitmap, est: HeuristicPoseEstimator = None,
                min_frac: float = _MIN_FRAC,
                top_k: int = 8) -> dict:
     """Rank foreground components as person candidates."""
+    if math.isnan(min_frac):
+        # `size < frame * NaN` is False, so a NaN floor silently
+        # kept every component, however small
+        raise ValueError("min_frac must not be NaN")
     est = est or HeuristicPoseEstimator()
     small = bmp.downscale(est.max_dim)
     w, h = small.width, small.height

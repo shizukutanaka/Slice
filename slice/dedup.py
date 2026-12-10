@@ -54,6 +54,10 @@ def distance(a: dict, b: dict) -> Optional[float]:
 
 def dedup(docs: List[dict], eps: float = 0.15) -> dict:
     """Flag near-duplicate pairs among knowledge documents."""
+    if math.isnan(eps) or eps < 0:
+        # `d < NaN` is always False, so a NaN eps silently disabled
+        # duplicate detection altogether (identical docs unflagged)
+        raise ValueError("eps must be a non-negative number")
     vecs = {i: _vec(d) for i, d in enumerate(docs)}
     pairs = []
     for i in range(len(docs)):

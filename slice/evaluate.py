@@ -27,6 +27,12 @@ def draw_case(width: int = 160, height: int = 300, *,
     `pose` selects the arm geometry: "stand" hangs the arms beside
     the torso; "t" spreads them horizontally so calibration/bias
     measurements do not rest on a single pose."""
+    for label, dim in (("width", width), ("height", height)):
+        if isinstance(dim, bool) or not isinstance(dim, int) or dim < 0:
+            # a negative dimension built a corrupt Bitmap (negative
+            # width, empty data) instead of failing; a NaN escaped
+            # as a bare multiplication TypeError
+            raise ValueError(f"{label} must be a non-negative integer")
     bmp = Bitmap.new(width, height, bg)
     cx = width // 2
     truth: Truth = {}

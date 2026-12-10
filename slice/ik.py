@@ -21,6 +21,11 @@ def solve_ik(root: Point, target: Point, L1: float, L2: float,
     """Return (mid, end). mid = elbow/knee position, end = reached
     position (clamped to L1+L2 if the target is unreachable, or to
     |L1-L2| if it is too close). None if segments are degenerate."""
+    if not (math.isfinite(L1) and math.isfinite(L2) and math.isfinite(bend)):
+        # NaN lengths slipped past the `<= 0` guard below (all NaN
+        # comparisons are False) and returned a (NaN, NaN) chain as
+        # if it were a solution
+        raise ValueError("L1, L2 and bend must be finite")
     if L1 <= 0 or L2 <= 0:
         # a zero/negative-length bone cannot bend — no chain exists
         # to solve, so there is no honest mid point to return

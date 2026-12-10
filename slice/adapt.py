@@ -16,6 +16,7 @@ a weak separation claim is itself reported, never guessed.
 
 from __future__ import annotations
 
+import math
 from typing import List, Tuple
 
 BINS = 64
@@ -43,6 +44,11 @@ def otsu_threshold(dist: List[float], max_dist: float = 441.7
     0.0 when there is no bimodal structure to exploit (empty input
     or a single occupied bin).
     """
+    if not math.isfinite(max_dist) or max_dist <= 0:
+        # the histogram scale collapses to 0 for a non-positive or
+        # non-finite max_dist, so every input silently read as
+        # "no bimodal structure" and returned 0.0
+        raise ValueError("max_dist must be positive and finite")
     if not dist:
         return 0.0
     hist = _dist_hist(dist, max_dist)

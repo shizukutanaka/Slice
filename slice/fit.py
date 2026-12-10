@@ -73,6 +73,10 @@ def fit(skel: Skeleton, mask: List[bytearray],
     ignores). Empty mask → fraction is None, not 1.0: zero evidence
     is not a perfect fit.
     """
+    if math.isnan(cover_radius):
+        # `d <= NaN` is always False, so a NaN radius silently
+        # reported fraction 0.0 — "nothing explained" — for any mask
+        raise ValueError("cover_radius must not be NaN")
     segs = _segments(skel)
     joints = [(j.x, j.y) for j in skel.joints.values()
               if j.state == "observed"]
@@ -120,6 +124,10 @@ def fit(skel: Skeleton, mask: List[bytearray],
 
 def verdict(result: Dict, min_fraction: float = 0.6) -> str:
     """'good' | 'poor' | 'unmeasurable' — threshold on explained share."""
+    if math.isnan(min_fraction):
+        # `fraction >= NaN` is False, so a NaN threshold silently
+        # flipped every measurable fit to "poor"
+        raise ValueError("min_fraction must not be NaN")
     if result["fraction"] is None:
         return "unmeasurable"
     return "good" if result["fraction"] >= min_fraction else "poor"

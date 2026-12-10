@@ -66,6 +66,10 @@ def derive(skel: Skeleton,
     two anchors' confidence (x0.8 for being a derivation). Points that
     are themselves predicted still count — the basis says which.
     """
+    if math.isnan(min_confidence):
+        # comparisons against NaN are all False, so a NaN floor kept
+        # an arbitrary subset of derivations instead of filtering
+        raise ValueError("min_confidence must not be NaN")
     out: Dict[str, Joint] = {}
 
     def mid(name, a, b, conf_scale=0.8):

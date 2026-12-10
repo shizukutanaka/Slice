@@ -79,8 +79,14 @@ def human_description(
     *,
     template: Optional[dict] = None,
 ) -> dict:
-    """Build a Unity `HumanDescription`-compatible JSON specification for SMPL-24."""
+    """Build a Unity `HumanDescription`-compatible JSON specification for SMPL-24.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked with `smpl.validate_template_dict`.
+    """
     betas = smpl_fit_or_clip["betas"]
+    if template:
+        smpl.validate_template_dict(template)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest = smpl.rest_joints(betas, j_template=j_tpl, j_shapedirs=j_sd)

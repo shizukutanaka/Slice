@@ -122,7 +122,12 @@ def lock_feet_and_ground(
     Returns a new clip dict with adjusted per-frame root translations (`transl`)
     and a `foot_lock` diagnostics summary (before/after floor penetration and
     stance foot slide in meters).
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked with `smpl.validate_template_dict`.
     """
+    if template:
+        smpl.validate_template_dict(template)
     frames_in = clip.get("frames") or []
     if not frames_in:
         return dict(clip)
@@ -346,11 +351,26 @@ def to_animated_gltf(
     `mesh.to_skinned_gltf` as its `mesh=`: a dict from
     `mesh.build_mesh` or `mesh.load_mesh_template`, validated there
     with `mesh.validate_mesh_dict` when caller-supplied.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked with `smpl.validate_template_dict`.
+
+    `softbody_result` is an optional result dict from
+    `softbody.simulate_clip`. Its per-frame `rest_deltas` become morph
+    targets whose rows are validated downstream (by
+    `softbody.compress_frame_deltas` and by
+    `mesh.to_skinned_gltf`'s morph-target checks), and its provenance
+    keys are validated by `softbody.compact_report`; the frame
+    structure itself (dict frames carrying `frame` and `rest_deltas`)
+    is checked here so a malformed frame fails with a ValueError
+    instead of a bare KeyError in the uncompressed fallback path.
     """
     frames = clip["frames"]
     if not frames:
         raise ValueError("clip contains no frames")
     betas = clip["betas"]
+    if template:
+        smpl.validate_template_dict(template)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest = smpl.rest_joints(betas, j_template=j_tpl, j_shapedirs=j_sd)
@@ -361,10 +381,22 @@ def to_animated_gltf(
     if softbody_result is not None:
         from . import softbody as softbody_mod
 
+        if not isinstance(softbody_result, dict):
+            raise ValueError(
+                "softbody_result must be a dict as produced by "
+                "softbody.simulate_clip"
+            )
         sb_frames = softbody_result.get("frames") or []
         if len(sb_frames) != len(frames):
             raise ValueError("softbody frame count must match clip frame count")
         for sb_fr in sb_frames:
+            if not isinstance(sb_fr, dict):
+                raise ValueError(
+                    "softbody frames must be dicts as produced by "
+                    "softbody.simulate_clip"
+                )
+            if "frame" not in sb_fr:
+                raise ValueError("softbody frames must include frame indices")
             if len(sb_fr.get("rest_deltas") or ()) == 0:
                 raise ValueError("softbody frames must include rest_deltas")
         compression = softbody_mod.compress_frame_deltas(
@@ -572,11 +604,16 @@ def export_bvh_3d(
 
     Uses SMPL right-handed Y-up metric offsets (in metres) and ZXY Euler
     rotation channels on all 24 joints across all frames.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked with `smpl.validate_template_dict`.
     """
     frames = clip["frames"]
     if not frames:
         raise ValueError("clip contains no frames")
     betas = clip["betas"]
+    if template:
+        smpl.validate_template_dict(template)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest = smpl.rest_joints(betas, j_template=j_tpl, j_shapedirs=j_sd)

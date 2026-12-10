@@ -1130,6 +1130,12 @@ def _mesh_and_fk(
     # malformed dict would otherwise corrupt silently.
     if mesh_data is not None:
         mesh_mod.validate_mesh_dict(mesh_data)
+    # Same for a caller-supplied template: it bypasses load_template,
+    # and a malformed one would propagate NaN / out-of-range joint
+    # positions through the FK anchors into the simulated vertices —
+    # see smpl.validate_template_dict.
+    if template:
+        smpl.validate_template_dict(template)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest_mesh = mesh_data or mesh_mod.build_mesh(fit["betas"], template=template)
@@ -1163,6 +1169,10 @@ def simulate_mesh(
     caller-supplied (a repeated-index face, for one, would otherwise
     flip the solver's watertightness test and silently disable volume
     preservation).
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked with `smpl.validate_template_dict`
+    when caller-supplied.
     """
     if settle_seconds <= 0:
         raise ValueError("settle_seconds must be positive")
@@ -1236,7 +1246,7 @@ def simulate_clip(
     deformation. Per-frame `rest_deltas` can be exported as morph targets.
 
     `mesh_data` is an optional prebuilt rest mesh, validated as in
-    `simulate_mesh`.
+    `simulate_mesh`; `template` likewise.
     """
     frames = clip.get("frames") or []
     if not frames:
@@ -1586,7 +1596,20 @@ def compress_frame_deltas(
 
 
 def compact_report(result: dict) -> dict:
-    """Small JSON-safe provenance summary for embedding in exports."""
+    """Small JSON-safe provenance summary for embedding in exports.
+
+    The summary copies six top-level keys verbatim, so a dict that is
+    not a simulator result is rejected with a ValueError naming the
+    missing key instead of failing with a bare KeyError.
+    """
+    if not isinstance(result, dict):
+        raise ValueError(
+            "softbody result must be a dict as produced by "
+            "simulate_mesh / simulate_clip"
+        )
+    for key in ("schema", "state", "basis", "solver", "neural_model", "diagnostics"):
+        if key not in result:
+            raise ValueError(f"softbody result is missing required key '{key}'")
     return {
         "schema": result["schema"],
         "state": result["state"],

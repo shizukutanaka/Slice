@@ -816,6 +816,95 @@ class TestSkinnedMesh(unittest.TestCase):
         f_lines = [l for l in obj_text.splitlines() if l.startswith("f ")]
         self.assertEqual(len(f_lines), 2)
 
+    def test_passthrough_template_rejected_at_entry_points(self):
+        # The template= half of the pass-through contract: a template
+        # dict bypasses smpl.load_template, and the consumers failed
+        # silently on a malformed one — a NaN joint position
+        # propagated into the mesh vertices and into the glTF JSON as
+        # a bare NaN token, a beyond-float32 value only exploded as
+        # an OverflowError when the exporter packed it, and a missing
+        # j_shapedirs was a bare KeyError here but silently defaulted
+        # in the FK helper. The entry points now reject the classes
+        # load_template rejects, with ValueError.
+        fit = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+               "transl": (0.0, 0.0, 0.0)}
+        points = [list(p) for p in smpl.J_TEMPLATE]
+
+        def tpl(**over):
+            t = {"j_template": points, "j_shapedirs": smpl.J_SHAPEDIRS}
+            t.update(over)
+            return t
+
+        cases = [
+            ("nan_j_template",
+             tpl(j_template=[[float("nan"), 0.0, 0.0]] + points[1:])),
+            ("beyond_float32",
+             tpl(j_template=[[1e300, 0.0, 0.0]] + points[1:])),
+            ("short_j_template", tpl(j_template=points[:-1])),
+            ("missing_shapedirs", {"j_template": points}),
+        ]
+        for name, t in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    mesh.build_mesh(template=t)
+                with self.assertRaises(ValueError):
+                    mesh.to_skinned_gltf(fit, template=t)
+                with self.assertRaises(ValueError):
+                    mesh.export_obj(fit, template=t)
+
+        # A valid hand-built template still flows through all three.
+        good = tpl(name="hand_built")
+        m = mesh.build_mesh(template=good)
+        self.assertEqual(len(m["vertices"]), len(mesh.build_mesh()["vertices"]))
+        doc = mesh.to_skinned_gltf(fit, template=good)
+        self.assertIn("meshes", doc)
+        self.assertTrue(mesh.export_obj(fit, template=good).startswith("# Slice"))
+
+    def test_export_obj_rejects_malformed_softbody_result(self):
+        # export_obj writes a softbody result's vertices into the OBJ
+        # verbatim; before this guard a non-finite component landed in
+        # the text as `nan`/`inf`, a string row was silently
+        # reinterpreted digit by digit ("123" became the vertex
+        # (1, 2, 3) via per-character float()), and a missing
+        # schema/state header key was a bare KeyError.
+        fit = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+               "transl": (0.0, 0.0, 0.0)}
+        verts = [(0.0, 0.0, 0.0)] * len(mesh.build_mesh()["vertices"])
+
+        def result(**over):
+            r = {"schema": "slice.softbody/1.0", "state": PREDICTED,
+                 "vertices": verts}
+            r.update(over)
+            return r
+
+        cases = [
+            ("nan_vertex",
+             result(vertices=[(float("nan"), 0.0, 0.0)] + verts[1:]), "vertices[0]"),
+            ("inf_vertex",
+             result(vertices=[(float("inf"), 0.0, 0.0)] + verts[1:]), "vertices[0]"),
+            ("string_vertex", result(vertices=["123"] + verts[1:]), "vertices[0]"),
+            ("short_vertex", result(vertices=[(0.0, 0.0)] + verts[1:]), "vertices[0]"),
+            ("long_vertex",
+             result(vertices=[(0.0, 0.0, 0.0, 0.0)] + verts[1:]), "vertices[0]"),
+            ("missing_schema",
+             {k: v for k, v in result().items() if k != "schema"}, "schema"),
+            ("missing_state",
+             {k: v for k, v in result().items() if k != "state"}, "state"),
+            ("missing_vertices",
+             {k: v for k, v in result().items() if k != "vertices"}, "vertices"),
+            ("not_a_dict", [1, 2, 3], "dict"),
+        ]
+        for name, r, marker in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError) as ctx:
+                    mesh.export_obj(fit, softbody_result=r)
+                self.assertIn(marker, str(ctx.exception))
+
+        # A well-formed hand-built result exports, with its provenance
+        # in the header line.
+        text = mesh.export_obj(fit, softbody_result=result())
+        self.assertIn("# softbody: slice.softbody/1.0 predicted", text)
+
     def test_build_mesh_never_duplicates_a_joint_across_weighted_slots(self):
         # The build side of the contract: build_mesh emits at most two
         # influencing joints per vertex, in slots 0-1, with the

@@ -492,6 +492,58 @@ def load_template(path: str) -> dict:
     }
 
 
+def _validate_template_points(points: object, label: str) -> None:
+    if not isinstance(points, (list, tuple)) or len(points) != NUM_JOINTS:
+        raise ValueError(f"'{label}' must have {NUM_JOINTS} 3D points")
+    for i, p in enumerate(points):
+        if not isinstance(p, (list, tuple)) or len(p) != 3:
+            raise ValueError(
+                f"'{label}[{i}]' must be a 3-element list of finite numbers"
+            )
+        if any(not _is_float32_number(c) for c in p):
+            raise ValueError(
+                f"'{label}[{i}]' must contain only finite numbers "
+                "within the float32 range"
+            )
+
+
+def validate_template_dict(template: dict) -> None:
+    """Check a caller-supplied template dict against the invariants
+    `load_template` guarantees, raising ValueError on any violation.
+
+    A template dict handed straight to `fit`, `build_mesh`, the
+    exporters, or the soft-body simulators bypasses `load_template`,
+    the one boundary that rejects malformed templates, and the
+    consumers themselves do not defend against a malformed dict —
+    mostly they fail *silently* on one: a NaN or infinite joint
+    position propagates through forward kinematics into mesh vertices
+    and lands in the glTF JSON as a bare `NaN`/`Infinity` token (and
+    in OBJ text as `nan`), a value beyond the float32 range survives
+    mesh building and only explodes as an OverflowError when the
+    exporter packs it, a 25th joint point or a 4-component point is
+    silently dropped, an empty `j_shapedirs` silently disables shape
+    variation, and a bool is silently read as 0/1. Each check below
+    mirrors a rejection `load_template` already makes for the same
+    class, so the pass-through boundary rejects what the load boundary
+    rejects; nothing is repaired and the dict is not mutated. The
+    `name` key is deliberately not checked: `load_template` defaults
+    it rather than rejecting, and `fit` — its only reader — applies
+    the same default.
+    """
+    if not isinstance(template, dict):
+        raise ValueError("template must be a dict as produced by load_template")
+    if "j_template" not in template:
+        raise ValueError("template is missing required key 'j_template'")
+    _validate_template_points(template["j_template"], "j_template")
+    if "j_shapedirs" not in template:
+        raise ValueError("template is missing required key 'j_shapedirs'")
+    j_shapedirs = template["j_shapedirs"]
+    if not isinstance(j_shapedirs, (list, tuple)) or not j_shapedirs:
+        raise ValueError("'j_shapedirs' must be a non-empty list")
+    for k, basis in enumerate(j_shapedirs):
+        _validate_template_points(basis, f"j_shapedirs[{k}]")
+
+
 def rest_joints(
     betas: Sequence[float],
     *,
@@ -874,11 +926,23 @@ def fit(
     Runs `slice.depth.estimate` automatically if `depth_result` is not
     supplied. Every output field carries the Slice honesty contract:
     SMPL parameters are always `state = "predicted"`.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `load_template`; a caller-supplied one is checked with
+    `validate_template_dict` and rejected with ValueError when it
+    violates the invariants `load_template` guarantees.
     """
     d_res = depth_result or depth_mod.estimate(skel, model=model)
+    if template:
+        validate_template_dict(template)
     j_tpl = template["j_template"] if template else J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else J_SHAPEDIRS
-    tpl_name = template["name"] if template else "slice_neutral_smpl24"
+    # `name` is the one template field load_template defaults instead
+    # of requiring; apply the same default here rather than KeyError.
+    tpl_name = (
+        str(template.get("name", "external_smpl_template"))
+        if template else "slice_neutral_smpl24"
+    )
 
     targets, weights, source_states = _extract_target_3d(d_res)
 

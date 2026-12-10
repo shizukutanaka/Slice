@@ -60,6 +60,64 @@ class TestOpenUsdExport(unittest.TestCase):
         with self.assertRaises(ValueError):
             usd.export_animated_usda({"frames": []})
 
+    def test_usd_exporters_reject_malformed_template(self):
+        # The USD half of the template pass-through contract: the
+        # exporters read template["j_template"] / ["j_shapedirs"]
+        # directly to compute the skeleton's rest joints. Before this
+        # guard most malformed classes were only rejected incidentally,
+        # downstream inside mesh.build_mesh, and several escaped as a
+        # bare KeyError (missing keys), a TypeError (a non-dict
+        # template), or an IndexError (a short j_template, hit by
+        # rest_joints before build_mesh ever ran). The shared document
+        # builder now checks the dict at the funnel, so all four
+        # exporters reject what load_template rejects, with ValueError.
+        points = [list(p) for p in smpl.J_TEMPLATE]
+
+        def tpl(**over):
+            t = {"j_template": points, "j_shapedirs": smpl.J_SHAPEDIRS}
+            t.update(over)
+            return t
+
+        cases = [
+            ("nan_j_template",
+             tpl(j_template=[[float("nan"), 0.0, 0.0]] + points[1:])),
+            ("beyond_float32",
+             tpl(j_template=[[1e300, 0.0, 0.0]] + points[1:])),
+            ("short_j_template", tpl(j_template=points[:-1])),
+            ("long_j_template",
+             tpl(j_template=points + [[0.0, 0.0, 0.0]])),
+            ("empty_shapedirs", tpl(j_shapedirs=[])),
+            ("missing_shapedirs", {"j_template": points}),
+            ("missing_j_template", {"j_shapedirs": smpl.J_SHAPEDIRS}),
+            ("non_dict_template", "not-a-dict"),
+        ]
+        for name, t in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    usd.export_usda(self.fit, template=t)
+                with self.assertRaises(ValueError):
+                    usd.export_usdz(self.fit, template=t)
+                with self.assertRaises(ValueError):
+                    usd.export_animated_usda(self.clip, template=t)
+                with self.assertRaises(ValueError):
+                    usd.export_animated_usdz(self.clip, template=t)
+
+        # A valid hand-built template still flows through all four.
+        good = tpl(name="hand_built")
+        self.assertTrue(
+            usd.export_usda(self.fit, template=good).startswith("#usda 1.0")
+        )
+        self.assertTrue(usd.verify_usdz_alignment(
+            usd.export_usdz(self.fit, template=good)
+        ))
+        self.assertTrue(
+            usd.export_animated_usda(self.clip, template=good)
+            .startswith("#usda 1.0")
+        )
+        self.assertTrue(usd.verify_usdz_alignment(
+            usd.export_animated_usdz(self.clip, template=good)
+        ))
+
     def test_blender_native_usd_import_static_and_animated_usdz(self):
         blender = shutil.which("blender") or "/Applications/Blender.app/Contents/MacOS/Blender"
         if not os.path.exists(blender):

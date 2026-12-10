@@ -99,6 +99,15 @@ def _build_usda_document(
     texture_asset: Optional[str] = None,
     template: Optional[dict] = None,
 ) -> str:
+    """Assemble the `.usda` document behind the four USD exporters.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked with `smpl.validate_template_dict`
+    here at the funnel so every exporter rejects what the load
+    boundary rejects, before the rest joints are computed from it.
+    """
+    if template:
+        smpl.validate_template_dict(template)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest_joints = smpl.rest_joints(betas, j_template=j_tpl, j_shapedirs=j_sd)

@@ -33,12 +33,18 @@ def to_vrma_gltf(
     name: str = "SliceMotion",
     template: Optional[dict] = None,
 ) -> dict:
-    """Build a VRM Animation 1.0 (`VRMC_vrm_animation`) glTF 2.0 document dict."""
+    """Build a VRM Animation 1.0 (`VRMC_vrm_animation`) glTF 2.0 document dict.
+
+    `template` is an optional SMPL joint template dict as produced by
+    `smpl.load_template`, checked with `smpl.validate_template_dict`.
+    """
     frames: Sequence[dict] = clip.get("frames") or []
     if not frames:
         raise ValueError("clip must contain at least one frame")
 
     betas = clip.get("betas") or [0.0] * smpl.NUM_BETAS
+    if template:
+        smpl.validate_template_dict(template)
     j_tpl = template["j_template"] if template else smpl.J_TEMPLATE
     j_sd = template["j_shapedirs"] if template else smpl.J_SHAPEDIRS
     rest_joints = smpl.rest_joints(betas, j_template=j_tpl, j_shapedirs=j_sd)

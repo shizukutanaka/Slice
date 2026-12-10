@@ -21,6 +21,7 @@ valid call keeps working.
 
 from __future__ import annotations
 
+import math
 import unittest
 
 from slice import (adapt, autocrop, dedup, evaluate, extjoints, fit as fitmod,
@@ -295,6 +296,34 @@ class TestCameraAndIkScalars(unittest.TestCase):
             with self.subTest(fov=bad):
                 with self.assertRaises(ValueError):
                     multiview3d.Camera3D.look_at((0.0, 0.9, -3.0), fov_deg=bad)
+
+    def test_look_at_vectors(self):
+        good_pos = (0.0, 0.9, -3.0)
+        good_kw = dict(target=(0.0, 0.9, 0.0), up=(0.0, 1.0, 0.0))
+        bad_vectors = [
+            dict(position=(NAN, 0.9, -3.0)), dict(position=(0.0, INF, -3.0)),
+            dict(position=(0.0, 0.9, -INF)),
+            dict(position=(10 ** 400, 0.9, -3.0)),
+            dict(position=(0.0, -3.0)), dict(position=(0.0, 0.9, -3.0, 1.0)),
+            dict(position=("0.0", 0.9, -3.0)), dict(position=(True, 0.9, -3.0)),
+            dict(position=5.0),
+            dict(target=(NAN, 0.9, 0.0)), dict(target=(0.0, 0.9, INF)),
+            dict(target=(0.9, 0.0)),
+            dict(up=(0.0, NAN, 0.0)), dict(up=(INF, 1.0, 0.0)),
+            dict(up=(0.0, 1.0, 0.0, 0.0)),
+        ]
+        for kw in bad_vectors:
+            args = dict(good_kw)
+            args.update(kw)
+            pos = args.pop("position", good_pos)
+            with self.subTest(**kw):
+                with self.assertRaises(ValueError):
+                    multiview3d.Camera3D.look_at(pos, **args)
+        # valid inputs, int components included, still build a camera
+        cam = multiview3d.Camera3D.look_at((0, 1, -3), target=(0, 0, 0), up=(0, 1, 0))
+        self.assertTrue(math.isfinite(cam.fx))
+        self.assertTrue(all(math.isfinite(c) for row in cam.R for c in row))
+        self.assertTrue(all(math.isfinite(c) for c in cam.t))
 
     def test_ik_lengths(self):
         with self.assertRaises(ValueError):

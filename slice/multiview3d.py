@@ -131,6 +131,15 @@ class Camera3D:
         for label, dim in (("width", width), ("height", height)):
             if isinstance(dim, bool) or not isinstance(dim, int) or dim <= 0:
                 raise ValueError(f"{label} must be a positive integer")
+        for label, vec in (("position", position), ("target", target),
+                           ("up", up)):
+            if not isinstance(vec, (list, tuple)) or len(vec) != 3 \
+                    or any(not _is_finite_number(c) for c in vec):
+                # unchecked indexing below turned a NaN component into
+                # an all-NaN "calibrated" camera, a huge int into a
+                # bare OverflowError, and a short sequence into a bare
+                # IndexError; from_dict rejects the same shapes
+                raise ValueError(f"'{label}' must have 3 finite numbers")
         pos = (float(position[0]), float(position[1]), float(position[2]))
         tgt = (float(target[0]), float(target[1]), float(target[2]))
         up_v = (float(up[0]), float(up[1]), float(up[2]))

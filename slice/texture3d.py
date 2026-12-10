@@ -145,6 +145,11 @@ def bake_texture_from_image(
 
     `template` is an optional SMPL joint template dict as produced by
     `smpl.load_template`, checked with `smpl.validate_template_dict`.
+
+    `smpl_fit` itself is checked with `smpl.validate_fit_dict`: the
+    direct key reads below otherwise let a missing key escape as a
+    bare KeyError and a NaN coefficient surface as an unrelated
+    conversion error deep in the bake.
     """
     if size < 32 or size > 2048:
         raise ValueError("texture size must be between 32 and 2048")
@@ -155,6 +160,7 @@ def bake_texture_from_image(
     # the entry, like the other template consumers do.
     if template:
         smpl.validate_template_dict(template)
+    smpl.validate_fit_dict(smpl_fit, "smpl_fit")
 
     d_res = depth_result if depth_result is not None else depth.estimate(skel)
     betas = smpl_fit["betas"]

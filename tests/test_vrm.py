@@ -65,6 +65,53 @@ class TestVrm1Export(unittest.TestCase):
         cls.server.server_close()
         cls.td.cleanup()
 
+    def test_vrm_rejects_malformed_fit(self):
+        # to_vrm_gltf copied the caller's fit dict and handed it to
+        # the skinned exporter / soft-body simulator unvalidated —
+        # a NaN betas propagated into the document, and a non-dict
+        # failed in the copy with a bare TypeError. The effective fit
+        # (after the rest_pose overwrite) is now checked with
+        # smpl.validate_fit_dict: with rest_pose=True the overwritten
+        # thetas / transl are not required of the caller, but betas
+        # always is; with rest_pose=False everything is checked.
+        base = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+                "transl": (0.0, 0.0, 0.0)}
+
+        def var(**kw):
+            f = dict(base)
+            f.update(kw)
+            return f
+
+        posed_cases = [
+            ("nan_betas", var(betas=[float("nan")] + [0.0] * 9)),
+            ("nan_thetas", var(thetas=[float("nan")] + [0.0] * 71)),
+            ("missing_betas",
+             {k: v for k, v in base.items() if k != "betas"}),
+            ("missing_thetas",
+             {k: v for k, v in base.items() if k != "thetas"}),
+            ("short_transl", var(transl=[0.0, 0.0])),
+            ("long_betas", var(betas=[0.0] * 11)),
+            ("string_betas", var(betas="1234567890")),
+            ("non_dict", [1, 2, 3]),
+        ]
+        for name, f in posed_cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    vrm.to_vrm_gltf(f, rest_pose=False)
+        # At rest, only the betas / non-dict classes are the caller's
+        # to answer for; the pose keys are replaced wholesale.
+        for name, f in posed_cases:
+            if name in ("nan_betas", "missing_betas", "long_betas",
+                        "string_betas", "non_dict"):
+                with self.subTest(name=f"rest:{name}"):
+                    with self.assertRaises(ValueError):
+                        vrm.to_vrm_gltf(f)
+        no_pose = {"betas": [0.0] * 10}
+        self.assertIn("VRMC_vrm",
+                      vrm.to_vrm_gltf(no_pose)["extensionsUsed"])
+        self.assertIn("VRMC_vrm",
+                      vrm.to_vrm_gltf(base, rest_pose=False)["extensionsUsed"])
+
     def test_vrm1_extension_schema_and_humanoid_bones(self):
         doc = vrm.to_vrm_gltf(self.fit_res, name="UnitAvatar", author="Tester")
         self.assertIn("VRMC_vrm", doc["extensionsUsed"])

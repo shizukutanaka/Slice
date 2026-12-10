@@ -118,6 +118,46 @@ class TestOpenUsdExport(unittest.TestCase):
             usd.export_animated_usdz(self.clip, template=good)
         ))
 
+    def test_export_usda_rejects_malformed_fit_values(self):
+        # export_usda deliberately defaults missing fit keys to the
+        # neutral fit, but it applied no check to values that were
+        # present: a NaN coefficient landed in the document text as
+        # `nan`, a string betas was silently reinterpreted digit by
+        # digit, a short thetas escaped as a bare IndexError, and a
+        # non-dict fit as a bare AttributeError. The effective dict
+        # (after the defaults) is now checked with
+        # smpl.validate_fit_dict, so present-but-malformed values are
+        # rejected while the missing-key defaults are unchanged.
+        base = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+                "transl": (0.0, 0.0, 0.0)}
+
+        def var(**kw):
+            f = dict(base)
+            f.update(kw)
+            return f
+
+        cases = [
+            ("nan_betas", var(betas=[float("nan")] + [0.0] * 9)),
+            ("nan_thetas", var(thetas=[float("nan")] + [0.0] * 71)),
+            ("short_thetas", var(thetas=[0.0] * 71)),
+            ("short_transl", var(transl=[0.0, 0.0])),
+            ("long_betas", var(betas=[0.0] * 11)),
+            ("bool_betas", var(betas=[True] + [0.0] * 9)),
+            ("string_betas", var(betas="1234567890")),
+            ("non_dict", [1, 2, 3]),
+        ]
+        for name, f in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    usd.export_usda(f)
+                with self.assertRaises(ValueError):
+                    usd.export_usdz(f)
+
+        # Missing keys still fall back to the neutral fit, and a
+        # valid fit still exports.
+        self.assertTrue(usd.export_usda({}).startswith("#usda 1.0"))
+        self.assertTrue(usd.export_usda(base).startswith("#usda 1.0"))
+
     def test_blender_native_usd_import_static_and_animated_usdz(self):
         blender = shutil.which("blender") or "/Applications/Blender.app/Contents/MacOS/Blender"
         if not os.path.exists(blender):

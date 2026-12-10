@@ -860,6 +860,59 @@ class TestSkinnedMesh(unittest.TestCase):
         self.assertIn("meshes", doc)
         self.assertTrue(mesh.export_obj(fit, template=good).startswith("# Slice"))
 
+    def test_fit_entries_reject_malformed_fit(self):
+        # The fit-dict half of the pass-through contract: a fit dict
+        # handed straight to to_skinned_gltf / export_obj bypasses
+        # smpl.fit, and the exporters read its keys raw — a NaN
+        # coefficient propagated through forward kinematics into the
+        # packed vertices (and into the OBJ text as `nan`), a missing
+        # key escaped as a bare KeyError, a short transl as a bare
+        # IndexError, and a string betas was silently reinterpreted
+        # digit by digit. Both entries now check the dict with
+        # smpl.validate_fit_dict first, so they reject what fit would
+        # never emit, with ValueError.
+        base = {"betas": [0.0] * 10, "thetas": [0.0] * 72,
+                "transl": (0.0, 0.0, 0.0)}
+
+        def var(**kw):
+            f = dict(base)
+            f.update(kw)
+            return f
+
+        cases = [
+            ("nan_betas", var(betas=[float("nan")] + [0.0] * 9)),
+            ("nan_thetas", var(thetas=[float("nan")] + [0.0] * 71)),
+            ("inf_thetas", var(thetas=[float("inf")] + [0.0] * 71)),
+            ("beyond_float32", var(thetas=[1e300] + [0.0] * 71)),
+            ("missing_betas",
+             {k: v for k, v in base.items() if k != "betas"}),
+            ("missing_thetas",
+             {k: v for k, v in base.items() if k != "thetas"}),
+            ("missing_transl",
+             {k: v for k, v in base.items() if k != "transl"}),
+            ("short_thetas", var(thetas=[0.0] * 71)),
+            ("short_transl", var(transl=[0.0, 0.0])),
+            ("long_betas", var(betas=[0.0] * 11)),
+            ("bool_betas", var(betas=[True] + [0.0] * 9)),
+            ("string_betas", var(betas="1234567890")),
+            ("non_dict", [1, 2, 3]),
+        ]
+        for name, f in cases:
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    mesh.to_skinned_gltf(f)
+                with self.assertRaises(ValueError):
+                    mesh.export_obj(f)
+                with self.assertRaises(ValueError):
+                    mesh.export_obj(f, posed=False)
+
+        # A valid fit still flows through all three.
+        doc = mesh.to_skinned_gltf(base)
+        self.assertIn("meshes", doc)
+        self.assertTrue(mesh.export_obj(base).startswith("# Slice"))
+        self.assertTrue(
+            mesh.export_obj(base, posed=False).startswith("# Slice"))
+
     def test_export_obj_rejects_malformed_softbody_result(self):
         # export_obj writes a softbody result's vertices into the OBJ
         # verbatim; before this guard a non-finite component landed in

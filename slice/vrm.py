@@ -80,11 +80,22 @@ def to_vrm_gltf(
     softbody_settle: float = 0.28,
     neural_model: Optional[softbody.NeuralConstitutiveModel] = None,
 ) -> dict:
-    """Build a VRM 1.0 (`VRMC_vrm`) glTF 2.0 document dict from an SMPL fit."""
+    """Build a VRM 1.0 (`VRMC_vrm`) glTF 2.0 document dict from an SMPL fit.
+
+    The effective fit — after the `rest_pose` overwrite replaces
+    `thetas` / `transl` with the rest pose — is checked with
+    `smpl.validate_fit_dict`: a NaN `betas` otherwise propagated into
+    the document through the skinned exporter, and a non-dict
+    `smpl_fit` failed in the copy below with a bare TypeError. Keys
+    the overwrite replaces are not required of the caller.
+    """
+    if not isinstance(smpl_fit, dict):
+        raise ValueError("smpl_fit must be a dict as produced by smpl.fit")
     export_fit = dict(smpl_fit)
     if rest_pose:
         export_fit["thetas"] = [0.0] * (smpl.NUM_JOINTS * 3)
         export_fit["transl"] = [0.0, 0.0, 0.0]
+    smpl.validate_fit_dict(export_fit, "smpl_fit")
 
     extra_morph_targets = None
     softbody_report = None

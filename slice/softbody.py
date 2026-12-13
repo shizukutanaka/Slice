@@ -53,6 +53,25 @@ OUTPUT_RANGES: Tuple[Tuple[float, float], ...] = (
 )
 
 
+def _is_finite_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _finite_scalar(value: object, name: str, error: Optional[str] = None) -> float:
+    message = error or f"{name} must be a finite number"
+    if not _is_finite_number(value):
+        raise ValueError(message)
+    try:
+        return float(value)
+    except OverflowError:
+        raise ValueError(message) from None
+
+
 def _finite_vector(value: object, length: int, label: str) -> List[float]:
     if not isinstance(value, (list, tuple)) or len(value) != length:
         raise ValueError(f"{label} must be a list of {length} numbers")
@@ -712,14 +731,42 @@ class NeuralSurrogateSoftBodySolver:
     ) -> None:
         self.mesh = rest_mesh
         self.neural_model = neural_model or DEFAULT_MODEL
-        self.particle_mass = max(1e-5, float(particle_mass_kg))
-        self.anchor_stiffness = float(anchor_stiffness)
-        self.spring_stiffness = float(spring_stiffness)
-        self.damping = float(damping)
-        self.ground_y = float(ground_y) if ground_y is not None else None
-        self.max_offset = max(0.01, float(max_offset_m))
-        volume_preservation = float(volume_preservation)
-        if not math.isfinite(volume_preservation) or not 0.0 <= volume_preservation <= 1.0:
+        particle_mass = _finite_scalar(particle_mass_kg, "particle_mass_kg")
+        if particle_mass <= 0.0:
+            raise ValueError("particle_mass_kg must be positive")
+        self.particle_mass = max(1e-5, particle_mass)
+
+        anchor_stiffness = _finite_scalar(anchor_stiffness, "anchor_stiffness")
+        if anchor_stiffness < 0.0:
+            raise ValueError("anchor_stiffness must be non-negative")
+        self.anchor_stiffness = anchor_stiffness
+
+        spring_stiffness = _finite_scalar(spring_stiffness, "spring_stiffness")
+        if spring_stiffness < 0.0:
+            raise ValueError("spring_stiffness must be non-negative")
+        self.spring_stiffness = spring_stiffness
+
+        damping = _finite_scalar(damping, "damping")
+        if damping < 0.0:
+            raise ValueError("damping must be non-negative")
+        self.damping = damping
+
+        self.ground_y = (
+            _finite_scalar(ground_y, "ground_y", "ground_y must be finite")
+            if ground_y is not None else None
+        )
+
+        max_offset = _finite_scalar(max_offset_m, "max_offset_m")
+        if max_offset <= 0.0:
+            raise ValueError("max_offset_m must be positive")
+        self.max_offset = max(0.01, max_offset)
+
+        volume_preservation = _finite_scalar(
+            volume_preservation,
+            "volume_preservation",
+            "volume_preservation must be in [0, 1]",
+        )
+        if not 0.0 <= volume_preservation <= 1.0:
             raise ValueError("volume_preservation must be in [0, 1]")
         self.volume_preservation = volume_preservation
 

@@ -383,6 +383,68 @@ class TestSoftBodySimulation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "volume_preservation"):
             softbody.NeuralSurrogateSoftBodySolver(rest_mesh, volume_preservation=1.1)
 
+    def test_solver_constructor_rejects_invalid_scalar_knobs(self):
+        rest_mesh = mesh.build_mesh([0.0] * 10)
+        scalar_names = (
+            "particle_mass_kg",
+            "anchor_stiffness",
+            "spring_stiffness",
+            "damping",
+            "ground_y",
+            "max_offset_m",
+            "volume_preservation",
+        )
+        for name in scalar_names:
+            for bad in (float("nan"), float("inf"), float("-inf"), 10**10000, True, "1.0"):
+                with self.subTest(name=name, bad=bad):
+                    with self.assertRaises(ValueError) as ctx:
+                        softbody.NeuralSurrogateSoftBodySolver(rest_mesh, **{name: bad})
+                    self.assertIn(name, str(ctx.exception))
+
+        ranged_cases = (
+            ("particle_mass_kg", 0.0),
+            ("particle_mass_kg", -0.1),
+            ("anchor_stiffness", -0.1),
+            ("spring_stiffness", -0.1),
+            ("damping", -0.1),
+            ("max_offset_m", 0.0),
+            ("max_offset_m", -0.1),
+            ("volume_preservation", -0.1),
+            ("volume_preservation", 1.1),
+        )
+        for name, bad in ranged_cases:
+            with self.subTest(name=name, bad=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    softbody.NeuralSurrogateSoftBodySolver(rest_mesh, **{name: bad})
+                self.assertIn(name, str(ctx.exception))
+
+    def test_solver_constructor_accepts_default_and_boundary_scalars(self):
+        rest_mesh = mesh.build_mesh([0.0] * 10)
+        solver = softbody.NeuralSurrogateSoftBodySolver(rest_mesh)
+        self.assertEqual(solver.particle_mass, 0.045)
+        self.assertEqual(solver.anchor_stiffness, 42.0)
+        self.assertEqual(solver.spring_stiffness, 32.0)
+        self.assertEqual(solver.damping, 8.5)
+        self.assertIsNone(solver.ground_y)
+        self.assertEqual(solver.max_offset, 0.16)
+        self.assertEqual(solver.volume_preservation, 1.0)
+
+        for volume_preservation in (0.0, 1.0):
+            with self.subTest(volume_preservation=volume_preservation):
+                boundary = softbody.NeuralSurrogateSoftBodySolver(
+                    rest_mesh,
+                    particle_mass_kg=1e-12,
+                    anchor_stiffness=0.0,
+                    spring_stiffness=0.0,
+                    damping=0.0,
+                    ground_y=-0.4,
+                    max_offset_m=1e-4,
+                    volume_preservation=volume_preservation,
+                )
+                self.assertEqual(boundary.particle_mass, 1e-5)
+                self.assertEqual(boundary.max_offset, 0.01)
+                self.assertEqual(boundary.volume_preservation, volume_preservation)
+
     def test_open_mesh_disables_volume_constraint_honestly(self):
         rest_mesh = mesh.build_mesh([0.0] * 10)
         open_mesh = dict(rest_mesh)

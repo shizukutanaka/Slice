@@ -395,7 +395,7 @@ class TestSoftBodySimulation(unittest.TestCase):
             "volume_preservation",
         )
         for name in scalar_names:
-            for bad in (float("nan"), float("inf"), float("-inf"), 10**10000, True, "1.0"):
+            for bad in (float("nan"), float("inf"), float("-inf"), 10**400, True, "1.0"):
                 with self.subTest(name=name, bad=bad):
                     with self.assertRaises(ValueError) as ctx:
                         softbody.NeuralSurrogateSoftBodySolver(rest_mesh, **{name: bad})

@@ -162,6 +162,9 @@ class Camera3D:
         return _vscale(_mat3_t_vec(self.R, self.t), -1.0)
 
     def world_to_cam(self, pt: Sequence[float]) -> Vec3:
+        if not isinstance(pt, (list, tuple)) or len(pt) != 3 \
+                or any(not _is_finite_number(c) for c in pt):
+            raise ValueError("'pt' must have 3 finite numbers")
         p = (float(pt[0]), float(pt[1]), float(pt[2]))
         return _vadd(_mat3_vec(self.R, p), self.t)
 

@@ -325,6 +325,31 @@ class TestCameraAndIkScalars(unittest.TestCase):
         self.assertTrue(all(math.isfinite(c) for row in cam.R for c in row))
         self.assertTrue(all(math.isfinite(c) for c in cam.t))
 
+    def test_camera_point_vectors(self):
+        cam = multiview3d.Camera3D.look_at((0.0, 0.9, -3.0))
+        bad_points = [
+            ("nan", (NAN, 0.9, 0.0)),
+            ("inf", (0.0, INF, 0.0)),
+            ("huge_int", (10 ** 400, 0.9, 0.0)),
+            ("short", (0.0, 0.9)),
+            ("long", (0.0, 0.9, 0.0, 1.0)),
+            ("string_component", ("0.0", 0.9, 0.0)),
+            ("bool_component", (True, 0.9, 0.0)),
+            ("scalar", 5.0),
+            ("none", None),
+        ]
+        for method_name in ("world_to_cam", "project"):
+            method = getattr(cam, method_name)
+            for name, pt in bad_points:
+                with self.subTest(method=method_name, case=name):
+                    with self.assertRaisesRegex(
+                            ValueError, "'pt' must have 3 finite numbers"):
+                        method(pt)
+
+        self.assertEqual(cam.world_to_cam((0, 0.9, 0)), (0.0, 0.0, 3.0))
+        self.assertEqual(cam.world_to_cam([0.0, 0.9, 0.0]), (0.0, 0.0, 3.0))
+        self.assertEqual(cam.project((0, 0.9, 0)), (320.0, 240.0, 3.0))
+
     def test_ik_lengths(self):
         with self.assertRaises(ValueError):
             ik.solve_ik((0.0, 0.0), (0.5, 0.5), NAN, 1.0)

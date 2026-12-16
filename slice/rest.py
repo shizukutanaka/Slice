@@ -286,7 +286,16 @@ class Handler(BaseHTTPRequestHandler):
                     "usage": self.metering.usage(
                         meter_key, now=self._billing_now),
                 }, 429)
-        length = int(self.headers.get("Content-Length") or 0)
+        content_length = self.headers.get("Content-Length")
+        if content_length is None:
+            length = 0
+        elif re.fullmatch(r"[+-]?[0-9]+", content_length) is None:
+            return self._error(400, "invalid Content-Length")
+        else:
+            try:
+                length = int(content_length)
+            except ValueError:
+                return self._error(400, "invalid Content-Length")
         if not 0 < length <= 25 * 1024 * 1024:
             return self._error(400, "empty or >25MB body")
         raw = self.rfile.read(length)
